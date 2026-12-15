@@ -96,6 +96,8 @@ function showGate(empty) {
 async function openInvite(token) {
   history.replaceState(null, '', '/'); // ссылка не должна остаться в адресной строке
   showGate();
+  gateError('');
+  $('password').value = '';
   try {
     const info = await ask('inviteInfo', { token });
     invite = token;
