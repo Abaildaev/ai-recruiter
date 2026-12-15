@@ -12,7 +12,7 @@ if (existsSync(envFile)) process.loadEnvFile(envFile); // ключи можно 
 
 const store = await import('./store.mjs');
 const { clients, leads, messages, questions, rules, save, saveSecrets, secrets, stages, state, t, users } = store;
-const { asks, checkKey, currency, ModelError } = await import('./brain.mjs');
+const { asks, checkKey, cleanSteps, currency, ModelError, PLAN_MAX } = await import('./brain.mjs');
 const { ALL_KINDS, MODES } = await import('./mode.mjs');
 const auth = await import('./auth.mjs');
 const { demoDrivers, demoPeople } = await import('./demo.mjs');
@@ -22,7 +22,7 @@ const { bot, connect, disconnect, download, replay, resume, stop } = await impor
 const PORT = Number(process.env.PORT || 8770);
 const LOCAL = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 const TEST = 'test-web';
-const FILES = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/words.mjs': ['words.mjs', 'text/javascript'], '/road.svg': ['road.svg', 'image/svg+xml'] };
+const FILES = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/words.mjs': ['words.mjs', 'text/javascript'], '/lane.svg': ['lane.svg', 'image/svg+xml'] };
 for (const part of ['cyrillic', 'cyrillic-ext', 'latin']) FILES[`/onest-${part}.woff2`] = [`onest-${part}.woff2`, 'font/woff2'];
 const GUARD = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -59,9 +59,9 @@ async function view(me) {
   const common = { ready, me, version, badges, shop: state.shop, currency: currency(), stages: stages.all(), mode: state.mode, asks: asks().length };
   if (me.role === 'manager') return common;
   return {
-    ...common, kinds: { ...ALL_KINDS, ...store.M().kinds }, modes: Object.fromEntries(Object.entries(MODES).map(([id, m]) => [id, m.title])), sources: state.sources.map((s) => ({ ...s, link: bot.username ? `https://t.me/${bot.username}?start=${s.code}` : '' })), rules: rules.all(), test, feed: me.role === 'tool' ? feed.filter((m) => !m.client) : feed,
+    ...common, kinds: { ...ALL_KINDS, ...store.M().kinds }, modes: Object.fromEntries(Object.entries(MODES).map(([id, m]) => [id, m.title])), sources: state.sources.map((s) => ({ ...s, link: bot.username ? `https://t.me/${bot.username}?start=${s.code}` : '' })), rules: rules.all(), own: Object.keys(store.M().kinds), test, feed: me.role === 'tool' ? feed.filter((m) => !m.client && !m.personal) : feed,
     users: staff, roles: auth.ROLES, spent: state.spent || 0, hasKey: Boolean(secrets.deepseek), site: siteUrl(),
-    settings: { remind: state.remind, remindHours: state.remindHours, dayFrom: state.dayFrom, dayTo: state.dayTo, zone: state.zone, currency: state.currency, photos: state.photos },
+    settings: { remind: state.remind, nudges: state.nudges, dayFrom: state.dayFrom, dayTo: state.dayTo, zone: state.zone, currency: state.currency, photos: state.photos },
     db: store.dbStatus(), bot: { ...bot, saved: Boolean(secrets.telegram) },
     owner: state.owner?.name || (state.owner ? 'подключён' : ''),
     link: bot.username ? `https://t.me/${bot.username}?start=${state.linkCode}` : '',
@@ -114,7 +114,7 @@ const setup = {
   databaseAccess: () => store.accessSql(),
   async databaseJoin({ project, region, host, theirs }) { const result = await store.joinProject(need(project, 'Нужен код проекта Supabase.', 40), String(region ?? '').trim(), String(host ?? '').trim(), theirs === true); auth.forget(); return result; },
 
-  async teach({ text }) { await core.ownerMessage(need(text, 'Напишите, что запомнить.', 20000), 'web'); },
+  async teach({ text }, me) { await core.ownerMessage(need(text, 'Напишите, что запомнить.', 20000), 'web', me.role === 'tool'); },
   async decide({ id, ok }) { await core.decide(id, ok === true, 'web'); },
   async fix({ id, text }) {
     const wrong = await messages.get(Number(id) || 0);
@@ -166,10 +166,16 @@ const setup = {
     state.domain = clean;
     await save();
   },
+  // План напоминаний: [{ hours, about }], часы — от последнего сообщения человека
+  async plan({ on, steps }) {
+    const clean = steps === undefined ? state.nudges : cleanSteps(steps);
+    if (on !== false && (!clean.length || (Array.isArray(steps) && clean.length !== steps.length))) throw new UserError(`Напоминаний может быть от 1 до ${PLAN_MAX}, каждое — в своё время: от 1 часа до 30 дней.`);
+    await core.setPlan({ on: on !== false, steps: clean });
+  },
   async settings(body) {
     const value = { ...state, ...body };
     const next = {
-      remind: value.remind === true, photos: value.photos === true, remindHours: number(value.remindHours, 1, 720, 'Через сколько часов напомнить: от 1 до 720.'),
+      photos: value.photos === true,
       dayFrom: number(value.dayFrom, 0, 23, 'Начало дня: от 0 до 23.'), dayTo: number(value.dayTo, 1, 24, 'Конец дня: от 1 до 24.'),
       currency: String(value.currency ?? '').trim().slice(0, 8),
     };
@@ -199,6 +205,8 @@ const work = {
     await core.remindNow(client.id).catch(() => { throw new UserError('Напоминание пока не ушло. Бот попробует отправить его ещё раз сам.'); });
     return core.card(client.id);
   },
+  async remindCancel({ id }) { await core.cancelReminder(number(id, 1, 2 ** 31 - 1, 'Нет такого напоминания.')); },
+  followUps: () => core.followUps(),
   async board() { return { totals: await leads.totals(), leads: await leads.list() }; },
 };
 
@@ -207,6 +215,14 @@ const owner = {
   forgetToken: () => disconnect(),
   async forgetDatabase() { await store.disconnectRemote(); auth.forget(); },
   async answer({ id, text }) { await core.ownerAnswer(id, need(text, 'Напишите ответ.'), 'web'); },
+  async ruleAdd({ kind, text }) {
+    if (!Object.hasOwn(ALL_KINDS, kind)) throw new UserError('Такого раздела нет.');
+    await rules.add(kind, need(text, 'Напишите, что запомнить.', 1500));
+  },
+  async ruleSave({ id, text }) {
+    if (!rules.get(id)) throw new UserError('Эту запись уже удалили.');
+    await rules.update(Number(id), need(text, 'Запись не может быть пустой. Если она не нужна, удалите её.', 1500));
+  },
   async removeRule({ id }) { await rules.remove(Number(id)); },
   async addDemo() { await store.demo.fill(state.mode === 'hiring' ? demoDrivers() : demoPeople()); },
   async clearDemo() { await store.demo.clear(); },

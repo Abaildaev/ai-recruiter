@@ -16,6 +16,8 @@ ${TEACH}: пишите обычными словами. Например: ${hiri
 
 ${TEST}: пишите мне как клиент. Если ответ плохой, нажмите «Исправить» и объясните, как надо.
 
+Напоминания: тем, кто замолчал, я пишу сам и каждый раз решаю, стоит ли. Скажите «дожимай три раза: через 3 часа, сутки и трое суток», «по воскресеньям не пиши», «напиши ${hiring() ? 'Мирбеку' : 'Анне'} завтра в 10» или спросите «кому напишешь?».
+
 ${leadsButton()}: открытые заявки. Если хотите сами поговорить с клиентом, нажмите «Отвечу сам».
 
 Если клиент спросит то, чего я не знаю, я пришлю вопрос сюда.`;
@@ -102,7 +104,7 @@ async function sendFile(chat, { kind, id }, caption) {
 
 function markupFor(item) {
   const take = ['✋ Отвечу сам', `take:${item.client}`];
-  if (item.proposal) return buttons([['✅ Запомнить', `yes:${item.proposal}`], ['✖️ Не надо', `no:${item.proposal}`]]);
+  if (item.proposal) return buttons([[item.changes?.every((c) => c.op === 'write') ? '✅ Отправить' : item.changes?.every((c) => c.op === 'quiet') ? '✅ Да' : '✅ Запомнить', `yes:${item.proposal}`], ['✖️ Не надо', `no:${item.proposal}`]]);
   if (item.question) return buttons([['💬 Ответить клиенту', `answer:${item.question}`]], [take]);
   if (item.lead) {
     const next = stages.all().filter((s) => s.id !== 'new').map((s) => [s.name, `lead:${item.lead}:${s.id}`]);

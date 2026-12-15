@@ -18,5 +18,8 @@ export function words(text, mode) {
     return (/^[А-ЯЁ]/.test(stem) ? base[0].toUpperCase() + base.slice(1) : base) + tail;
   });
 }
+// «через 3 часа», «через 2 дня»
+const plural = (n, one, few, many) => { const d = n % 100, e = n % 10; return d > 10 && d < 15 ? many : e === 1 ? one : e > 1 && e < 5 ? few : many; };
+export const after = (hours) => { const days = hours / 24; return days >= 1 && Number.isInteger(days) ? `через ${days} ${plural(days, 'день', 'дня', 'дней')}` : `через ${hours} ${plural(hours, 'час', 'часа', 'часов')}`; };
 // t`Клиент ${имя}` меняет слова только в самой фразе, а подставленное имя не трогает.
 export const tagged = (mode) => (strings, ...values) => strings.map((s, i) => words(s, mode()) + (i < values.length ? values[i] : '')).join('');

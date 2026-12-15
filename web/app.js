@@ -1,4 +1,4 @@
-import { tagged, words } from '/words.mjs';
+import { after, tagged, words } from '/words.mjs';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -6,7 +6,8 @@ const button = (text, onclick, cls = 'small') => { const b = el('button', cls, t
 const svg = (tag, attrs) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
 const ICONS = {
   overview: 'M5 20v-7M12 20V4M19 20v-11', leads: 'M4 4h6v16H4zM14 4h6v10h-6z', clients: 'M4 5h16v11H10l-5 4v-4H4z',
-  teach: 'M5 9h14v10H5zM12 9V5M10 5h4M9.5 13v2M14.5 13v2', setup: 'M4 8h8M18 8h2M4 16h2M12 16h8M15 5.5v5M9 13.5v5',
+  follow: 'M12 4a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17M12 8v5l3.5 2', know: 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11M9 8h6',
+  teach: 'M4 5h16v10h-8l-4 4v-4H4zM8 10h8', more: 'M5 12h.01M12 12h.01M19 12h.01', setup: 'M4 8h8M18 8h2M4 16h2M12 16h8M15 5.5v5M9 13.5v5',
 };
 const icon = (name) => { const i = svg('svg', { class: 'icon', viewBox: '0 0 24 24', 'aria-hidden': 'true' }); i.append(svg('path', { d: ICONS[name] })); return i; };
 const face = (name) => { const f = el('span', 'face', (name.replace(/^@/, '').match(/[\p{L}\d]/u)?.[0] || '?').toUpperCase()); f.ariaHidden = 'true'; return f; };
@@ -20,9 +21,10 @@ const percent = (part, whole) => (whole ? `${Math.round((part / whole) * 100)}%`
 
 const hiring = () => S?.mode === 'hiring';
 const t = tagged(() => S?.mode);
-const PAGES = { owner: { overview: 'Обзор', leads: 'Заявки', clients: 'Чаты', teach: 'Бот', setup: 'Настройки' }, manager: { leads: 'Заявки', clients: 'Чаты' } };
+const PAGES = { owner: { overview: 'Обзор', leads: 'Заявки', clients: 'Чаты', follow: 'Напоминания', know: 'База знаний', teach: 'Обучение', setup: 'Настройки' }, manager: { leads: 'Заявки', clients: 'Чаты' } };
 let S = null; // общее состояние с сервера
 let tab = '', mode = null, person = null, days = 30, only = 'all', invite = '';
+const EXTRA = ['follow', 'teach', 'setup']; // на телефоне лежат под кнопкой «Ещё»
 const shown = {};
 
 // Постоянные надписи страницы написаны для продаж. Запоминаем их один раз и меняем слова вместе с режимом.
@@ -35,9 +37,10 @@ function setWords() {
   worded = S.mode;
   for (const [node, key, text] of fixed) node[key] = words(text, S.mode);
   for (const key of Object.keys(shown)) delete shown[key];
-  document.querySelectorAll('#nav button').forEach((b) => { b.children[1].textContent = words(PAGES[S.me.role][b.dataset.tab], S.mode); });
+  document.querySelectorAll('#nav [data-tab]').forEach((b) => { b.children[1].textContent = words(PAGES[S.me.role][b.dataset.tab], S.mode); });
   $('wonOption').textContent = hiring() ? 'Вышел на работу' : 'Деньги получены';
-  $('quiet').textContent = hiring() ? 'Если кандидат начал анкету и замолчал' : 'Если клиент выбирал и замолчал';
+  $('knowAsk').placeholder = hiring() ? 'Скажите словами, что добавить или поменять: «Стаж теперь от 5 лет»' : 'Скажите словами, что добавить или поменять: «Доставка теперь $5»';
+  $('followAsk').placeholder = `Скажите словами: «Дожимай пять раз», «По воскресеньям не пиши», «Напиши ${hiring() ? 'Мирбеку' : 'Анне'} завтра в 10»`;
   $('lesson').placeholder = hiring() ? 'Нужен водитель, стаж от…' : 'Запомни: …';
   $('client').placeholder = hiring() ? 'Здравствуйте, ищу работу…' : 'Здравствуйте, …';
 }
@@ -129,16 +132,19 @@ $('logout').onclick = async () => { await ask('logout', {}).catch(() => {}); loc
 
 function openTab(name) {
   tab = name;
+  $('nav').classList.remove('open');
   history.replaceState(null, '', `#${name}`);
   showError('');
   document.querySelectorAll('[data-page]').forEach((p) => { p.hidden = p.dataset.page !== name; });
-  document.querySelectorAll('#nav button').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === name));
+  document.querySelectorAll('#nav [data-tab]').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === name));
+  $('more-nav')?.setAttribute('aria-current', EXTRA.includes(name));
   document.querySelectorAll(`[data-page="${name}"] .log`).forEach((l) => { l.scrollTop = l.scrollHeight; });
   return loadTab();
 }
 async function loadTab() {
   if (tab === 'overview') await loadReport();
   if (tab === 'leads') drawBoard((await post('board'))?.result);
+  if (tab === 'follow') drawTurns((await post('followUps'))?.result);
   if (tab === 'clients') { await loadPeople(); if (person) await openPerson(person); }
 }
 const goTo = (client) => { person = client; return openTab('clients'); };
@@ -156,12 +162,14 @@ function render(s) {
   $('app').hidden = false;
   const pages = PAGES[s.me.role];
   $('brand').textContent = s.shop === 'Пример' ? t`ИИ-продавец` : s.shop;
+  $('job').textContent = s.shop !== 'Пример' ? t`ИИ-продавец` : s.mode === 'hiring' ? 'Набор сотрудников' : 'Продажи';
   document.title = $('brand').textContent;
   $('meName').textContent = s.me.name;
   if (first) {
     for (const key of Object.keys(shown)) delete shown[key];
     person = null;
-    $('nav').replaceChildren(...Object.entries(pages).map(([id, title]) => { const b = button('', () => openTab(id), ''); b.dataset.tab = id; b.append(icon(id), el('span', '', words(title, s.mode)), el('span', 'count')); return b; }));
+    $('nav').replaceChildren(...Object.entries(pages).map(([id, title]) => { const b = button('', () => openTab(id), EXTRA.includes(id) ? 'extra' : ''); b.dataset.tab = id; b.append(icon(id), el('span', '', words(title, s.mode)), el('span', 'count')); return b; }));
+    if (s.me.role === 'owner') { const b = button('', () => b.setAttribute('aria-expanded', $('nav').classList.toggle('open')), ''); b.id = 'more-nav'; b.append(icon('more'), el('span', '', 'Ещё')); $('nav').append(b); }
   }
   setWords();
   for (const [id, count] of [['leads', s.badges.fresh], ['clients', s.badges.waiting]]) {
@@ -303,7 +311,7 @@ function drawChart(r = chartData) {
   const every = Math.ceil(points.length / Math.max(2, Math.floor((width - left) / 70)));
   const best = max ? points.findIndex((p) => value(p) === max) : -1;
   const bars = points.map((p, i) => {
-    const x = left + band * i + (band - thick) / 2, h = y(0) - y(value(p)), round = Math.min(4, thick / 2, h);
+    const x = left + band * i + (band - thick) / 2, h = y(0) - y(value(p)), round = Math.min(2, thick / 2, h);
     const bar = svg('path', { class: 'bar', d: h > 0 ? `M${x},${y(0)}V${y(0) - h + round}q0,${-round} ${round},${-round}h${thick - 2 * round}q${round},0 ${round},${round}V${y(0)}Z` : '' });
     root.append(bar);
     if ((points.length - 1 - i) % every === 0) {
@@ -445,6 +453,20 @@ async function openPerson(id) {
   loadPeople();
 }
 let wide = false; // открыта ли анкета в узком окне
+// Что бот собирается написать сам и почему решил промолчать
+function nextTurn(c) {
+  const heard = c.messages.filter((m) => m.role === 'user').at(-1)?.at || 0, [last] = c.reminded;
+  const plans = c.reminders.map((r) => {
+    const box = el('div', 'plan-next');
+    box.append(el('h3', '', `Напишет сам ${soonTime(r.due)} · ${turnName(r)}`), el('p', '', r.about), ...(r.why ? [el('p', 'dim', `Отложил: ${r.why}`)] : []),
+      sure('Не писать', async () => { if (await post('remindCancel', { id: r.id })) { shown.person = ''; await openPerson(c.id); } }, 'quiet'));
+    return box;
+  });
+  if (plans.length || last?.status !== 'skipped' || last.done_at < heard) return plans;
+  const box = el('div');
+  box.append(el('h3', '', 'Решил не напоминать'), el('p', '', last.why));
+  return [box];
+}
 function drawPerson(c) {
   const key = JSON.stringify([c, S.stages, S.mode]);
   if (shown.person === key || $('person').contains(document.activeElement) && document.activeElement.matches('.amount')) return;
@@ -468,7 +490,7 @@ function drawPerson(c) {
   const facts = el('div', 'facts'), fact = (label, text) => { const box = el('div'); box.append(el('h3', '', label), el('p', '', text)); return box; };
   facts.append(...c.waiting.map((q) => el('p', 'waits', `Ждёт ответа: ${q.text}`)),
     ...(c.phones.length ? [fact('Телефон', c.phones.join(', '))] : []), ...(c.note ? [fact('Заметка бота', c.note)] : []),
-    ...c.reminders.map((r) => fact(`Бот напомнит ${time(r.due)}`, r.about)), ...(c.silent ? [el('p', 'dim', 'Просил не писать первым.')] : []));
+    ...nextTurn(c), ...(c.silent ? [el('p', 'dim', 'Первым бот сюда не пишет: так попросили.')] : []));
   if (hiring() && !c.leads.length && c.profile.length) { const deal = el('div', 'deal'), form = el('div', 'form'); form.append(...c.profile.map(formLine)); deal.append(el('b', '', `Анкета: ${Math.min(c.profile.length, S.asks)} из ${S.asks}`), form); facts.append(deal); }
   facts.append(...c.leads.map((l, i) => {
     const deal = el('div', 'deal'), row = el('div', 'row'), past = el('details');
@@ -503,7 +525,8 @@ function drawPerson(c) {
 
 // ---------- Бот и настройки ----------
 
-const GROUPS = { vacancy: 'Вакансии', perk: 'Чем привлекаем', ask: 'Анкета', product: 'Товары', rule: 'Условия', answer: 'Готовые ответы', style: 'Как говорит бот' };
+const GROUPS = { vacancy: 'Вакансии', perk: 'Чем привлекаем', ask: 'Анкета', product: 'Товары', rule: 'Условия', answer: 'Готовые ответы', style: 'Как говорит бот', follow: 'Кому напоминать' };
+const HINTS = { vacancy: 'Кто нужен, доход, график, машина', perk: 'Конкретные выгоды: этим бот заинтересовывает', ask: 'Что бот узнаёт у кандидата и какие требования', product: 'Что продаёте, цены, наличие', rule: 'Выплаты, оформление, доставка, возврат', answer: 'Ответы на частые вопросы', style: 'Тон и манера', follow: 'Бот учитывает это, когда решает, писать ли первым' };
 const order = Object.keys(GROUPS);
 function drawOwner(s) {
   drawStart(s);
@@ -532,7 +555,7 @@ function drawOwner(s) {
     if (!zone.options.length) for (const z of new Set([s.settings.zone, ...Intl.supportedValuesOf('timeZone')])) zone.add(new Option(z.replaceAll('_', ' '), z));
     if (![...zone.options].some((o) => o.value === s.settings.zone)) zone.add(new Option(s.settings.zone, s.settings.zone));
     shown.settings = JSON.stringify(s.settings);
-    for (const [k, v] of Object.entries(s.settings)) { const f = $('settings').elements[k]; if (f.type === 'checkbox') f.checked = v; else f.value = v; }
+    for (const [k, v] of Object.entries(s.settings)) { const f = $('settings').elements[k]; if (!f) continue; if (f.type === 'checkbox') f.checked = v; else f.value = v; }
   }
   $('settings').elements.currency.placeholder = s.currency;
 
@@ -562,14 +585,7 @@ function drawOwner(s) {
   }));
 
   $('demoRules').hidden = !s.rules.some((r) => r.demo);
-  block('feed', [s.feed, s.mode], ([feed]) => feed.length ? feed.map((m) => {
-    const box = el('div', `msg${m.author === 'owner' ? ' mine' : ''}`, m.text), row = el('div', 'row');
-    if (m.waiting && m.proposal) row.append(button('Запомнить', () => post('decide', { id: m.proposal, ok: true }), 'small primary'), button('Не надо', () => post('decide', { id: m.proposal, ok: false })));
-    if (m.waiting && m.question) row.append(button(t`Ответить клиенту`, () => setMode({ action: 'answer', id: m.question, title: t`Ответ уйдёт клиенту слово в слово` }), 'small primary'));
-    if (m.client && m.author !== 'owner' && !m.client.startsWith('test')) row.append(button('Открыть чат', () => goTo(m.client)));
-    if (row.childNodes.length) box.append(row);
-    return box;
-  }) : [el('p', 'dim empty', `Например: ${hiring() ? '«Нужен водитель фуры, 130 000 сом», «Ремонт машины за наш счёт», «Берём со стажем от 3 лет» или текст вакансии целиком' : '«Доставка бесплатная от $100», «Часы подорожали до $95» или целый прайс-лист'}. Бот покажет, что понял, и запомнит после вашего «да». Не знаете, с чего начать, — нажмите «Расспроси меня»: он сам задаст вопросы и соберёт базу знаний.`)]);
+  block('feed', [s.feed, s.mode], ([feed]) => feed.length ? feed.map(feedItem) : [el('p', 'dim empty', `Например: ${hiring() ? '«Нужен водитель фуры, 130 000 сом», «Ремонт машины за наш счёт», «Берём со стажем от 3 лет» или текст вакансии целиком' : '«Доставка бесплатная от $100», «Часы подорожали до $95» или целый прайс-лист'}. Бот покажет, что понял, и запомнит после вашего «да». Не знаете, с чего начать, — нажмите «Расспроси меня»: он сам задаст вопросы и соберёт базу знаний.`)]);
   block('test', [s.test, s.mode], ([test]) => test.length ? test.map((m) => {
     const box = el('div', `msg${m.role === 'user' ? ' mine' : ''}`, plain(m.content));
     if (m.role === 'assistant' && !m.owner) {
@@ -580,13 +596,146 @@ function drawOwner(s) {
     return box;
   }) : [el('p', 'dim empty', `${hiring() ? 'Напишите как водитель: «Ищу работу на фуре».' : 'Спросите про товар, доставку, скидку.'} Попробуйте и то, чего бот не знает: вопрос придёт в «Обучение».`)]);
   $('nudge').hidden = !s.test.length;
-  block('rules', [s.rules, s.kinds, s.mode], ([rules, kinds]) => rules.length ? Object.keys(kinds).filter((k) => rules.some((r) => r.kind === k)).sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((kind) => {
-    const own = rules.filter((r) => r.kind === kind), card = el('section', 'card'), head = el('h3', '', GROUPS[kind] || kinds[kind]), list = el('ul', 'list');
-    head.append(el('span', '', own.length));
-    list.append(...own.map((r) => { const li = el('li'); li.append(el('span', 'text', r.text), sure('Удалить', () => post('removeRule', { id: r.id }), 'quiet')); return li; }));
-    card.append(head, list);
-    return card;
-  }) : [el('p', 'dim', t`Пока пусто. Пришлите товары и правила в «Обучение».`)]);
+  drawKnow();
+  drawFollow();
+  drawAnswers();
+}
+// Сообщение из обучения: предложение с кнопками, вопрос от кандидата или просто ответ
+function feedItem(m) {
+  const box = el('div', `msg${m.author === 'owner' ? ' mine' : ''}`, m.text), row = el('div', 'row'), only = (op) => m.changes?.every((c) => c.op === op);
+  if (m.waiting && m.proposal) row.append(button(only('write') ? 'Отправить' : only('quiet') ? 'Да' : 'Запомнить', () => post('decide', { id: m.proposal, ok: true }), 'small primary'), button('Не надо', () => post('decide', { id: m.proposal, ok: false })));
+  if (m.waiting && m.question) row.append(button(t`Ответить клиенту`, () => { setMode({ action: 'answer', id: m.question, title: t`Ответ уйдёт клиенту слово в слово` }); if (tab !== 'teach') openTab('teach'); }, 'small primary'));
+  if (m.client && m.author !== 'owner' && !m.client.startsWith('test')) row.append(button('Открыть чат', () => goTo(m.client)));
+  if (row.childNodes.length) box.append(row);
+  return box;
+}
+
+// Строка «скажите словами»: та же учёба, но ответ бота виден прямо здесь.
+const bars = [...document.querySelectorAll('.ask')].map((form, i) => ({ form, box: form.nextElementSibling, id: `answer${i}`, since: 0 }));
+for (const bar of bars) {
+  bar.box.id = bar.id;
+  composer(bar.form, bar.form.querySelector('textarea'), async (text) => {
+    const before = S.feed.at(-1)?.id || 0, ok = await post('teach', { text });
+    if (ok) { for (const other of bars) other.since = 0; bar.since = before; drawAnswers(); }
+    return ok;
+  });
+}
+function drawAnswers() {
+  for (const bar of bars) {
+    const last = bar.since ? S.feed.filter((m) => m.id > bar.since && m.author === 'bot' && !m.client && !m.lead).at(-1) : null;
+    bar.box.hidden = !last;
+    block(bar.id, last, () => (last ? [feedItem(last), button('Закрыть', () => { bar.since = 0; drawAnswers(); }, 'quiet')] : []));
+  }
+}
+
+// ---------- База знаний ----------
+
+let editing = false; // пока человек правит запись, список под ним не перерисовываем
+function editor(text, save, close) {
+  const box = el('form', 'edit'), input = el('textarea'), row = el('div', 'row'), done = el('button', 'small primary', 'Сохранить');
+  const fit = () => { input.style.height = ''; input.style.height = `${input.scrollHeight + 2}px`; }, leave = () => { editing = false; close(); };
+  Object.assign(input, { value: text, rows: 2, maxLength: 1500, oninput: fit });
+  input.setAttribute('aria-label', 'Запись');
+  input.onkeydown = (e) => { if (e.key === 'Escape') leave(); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) box.requestSubmit(); };
+  row.append(done, button('Отмена', leave));
+  box.append(input, row);
+  box.onsubmit = async (e) => {
+    e.preventDefault();
+    if (!input.value.trim()) return leave();
+    done.disabled = true;
+    const ok = await save(input.value.trim());
+    done.disabled = false;
+    if (ok) { editing = false; delete shown.rules; drawKnow(); }
+    return undefined;
+  };
+  editing = true;
+  requestAnimationFrame(() => { fit(); input.focus(); input.setSelectionRange(text.length, text.length); });
+  return box;
+}
+function entry(r) {
+  const line = el('div', 'entry'), text = el('div', 'text'), row = el('div', 'row'), [, head, rest] = (r.kind === 'ask' && r.text.match(/^([^:]{2,60}:)(.*)$/s)) || [];
+  text.append(...(head ? [el('b', '', head), rest] : [r.text]), ...(r.demo ? [el('span', 'dim', ' (пример)')] : []));
+  row.append(button('Изменить', () => { if (!editing) line.replaceWith(editor(r.text, (next) => post('ruleSave', { id: r.id, text: next }), () => { delete shown.rules; drawKnow(); })); }, 'quiet'), sure('Удалить', () => post('removeRule', { id: r.id }), 'quiet'));
+  line.append(text, row);
+  return line;
+}
+function drawKnow() {
+  if (editing) return;
+  const wanted = $('knowSearch').value.trim().toLowerCase(), all = S.rules, kinds = [...new Set([...S.own, ...all.map((r) => r.kind)])].sort((a, b) => order.indexOf(a) - order.indexOf(b)), name = (kind) => GROUPS[kind] || S.kinds[kind];
+  block('knowNav', [kinds, all.map((r) => r.kind), S.mode], () => kinds.map((kind) => { const n = all.filter((r) => r.kind === kind).length, b = button(name(kind), () => document.getElementById(`group-${kind}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), n ? '' : 'none'); b.append(el('span', '', n)); return b; }));
+  block('rules', [all, kinds, wanted, S.mode], () => {
+    const groups = kinds.map((kind) => {
+      const own = all.filter((r) => r.kind === kind && r.text.toLowerCase().includes(wanted)), box = el('section', 'group'), head = el('div', 'row');
+      if (wanted && !own.length) return null;
+      box.id = `group-${kind}`;
+      const add = button('Добавить', () => { if (!editing) head.after(editor('', (text) => post('ruleAdd', { kind, text }), () => { delete shown.rules; drawKnow(); })); }, 'small push');
+      head.append(el('h2', '', name(kind)), el('span', 'dim', words(HINTS[kind] || '', S.mode)), add);
+      box.append(head, ...(own.length ? own.map(entry) : [el('p', 'dim blank', 'Пока пусто.')]));
+      return box;
+    }).filter(Boolean);
+    return groups.length ? groups : [el('p', 'dim', 'Ничего не нашлось.')];
+  });
+}
+$('knowSearch').oninput = () => drawKnow();
+
+// ---------- Напоминания ----------
+
+let draft = null; // план, который ещё не сохранили
+const soonTime = (ms) => { const day = new Date(ms).toDateString(), soon = new Date(Date.now() + 86400000).toDateString(); return ms <= Date.now() ? 'сейчас' : `${today(ms) ? 'сегодня' : day === soon ? 'завтра' : date(ms)} ${clock(ms)}`; };
+const turnName = (r) => (r.kind === 'asked' ? 'человек сам попросил' : r.kind === 'owner' || r.step < 0 ? 'по вашей просьбе' : `напоминание ${r.step + 1}`);
+function drawFollow() {
+  const { nudges, remind, dayFrom, dayTo } = S.settings;
+  $('remindOn').checked = remind;
+  $('remindText').textContent = remind ? 'Включены' : 'Выключены';
+  $('plan').classList.toggle('off', !remind);
+  block('plan', [nudges, draft, dayFrom, dayTo, S.mode], () => {
+    const steps = draft || nudges, stops = el('div', 'stops'), change = (next) => { draft = next; drawFollow(); };
+    const first = el('div', 'stop start_');
+    first.append(el('b', '', 'Замолчал'), el('p', '', t`Клиент начал разговор и пропал`));
+    stops.append(first, ...steps.map((step, i) => {
+      const stop = el('div', 'stop'), when = el('div', 'when'), count = el('input'), unit = el('select'), theme = el('input', 'theme'), days = step.hours % 24 === 0, set = (row) => change(steps.map((x, n) => (n === i ? { ...x, ...row } : x)));
+      Object.assign(count, { type: 'number', min: 1, max: days ? 30 : 720, value: days ? step.hours / 24 : step.hours });
+      count.setAttribute('aria-label', `Напоминание ${i + 1}: через сколько`);
+      const word = after(step.hours).split(' ').at(-1);
+      unit.add(new Option(days ? 'часов' : word, 1, false, !days));
+      unit.add(new Option(days ? word : 'дней', 24, false, days));
+      unit.setAttribute('aria-label', 'Часы или дни');
+      count.onchange = unit.onchange = () => set({ hours: Math.min(720, Math.max(1, Math.round(Number(count.value)) || 1) * Number(unit.value)) });
+      Object.assign(theme, { value: step.about, maxLength: 200, placeholder: 'Повод бот найдёт сам', title: step.about });
+      theme.setAttribute('aria-label', `Напоминание ${i + 1}: о чём`);
+      theme.onchange = () => set({ about: theme.value.trim() });
+      when.append('через', count, unit);
+      stop.append(when, theme, ...(steps.length > 1 ? [button('Убрать', () => change(steps.filter((_, n) => n !== i)), 'quiet')] : []));
+      return stop;
+    }));
+    const add = el('div', 'stop add');
+    if (steps.length < 5) add.append(button('Ещё напоминание', () => change([...steps, { hours: Math.min(720, steps.at(-1).hours + (steps.at(-1).hours < 24 ? 24 - steps.at(-1).hours : 72)), about: '' }]), 'small'), el('p', '', 'До пяти, дальше бот не беспокоит'));
+    else add.append(el('b', '', 'Всё'), el('p', '', 'Дальше бот не беспокоит'));
+    stops.append(add);
+    const foot = el('div', 'foot'), row = el('div', 'row');
+    foot.append(el('p', 'how', t`Перед каждым сообщением бот перечитывает разговор и сам решает, писать ли. Промолчит, если человек отказался, просил не писать или уже оставил заявку. Назвали срок — подождёт его. Пишет с ${dayFrom} до ${dayTo} часов.`));
+    if (draft) { row.append(button('Сохранить план', async () => { if (await post('plan', { on: true, steps: draft })) { draft = null; drawFollow(); loadTab(); } }, 'primary'), button('Отмена', () => change(null), '')); foot.append(row); }
+    return [stops, foot];
+  });
+  block('wishes', [S.rules.filter((r) => r.kind === 'follow'), S.mode], ([list]) => (list.length ? list.map((r) => { const li = el('li'); li.append(el('span', 'text', r.text), sure('Удалить', () => post('removeRule', { id: r.id }), 'quiet')); return li; })
+    : [el('li', 'dim', hiring() ? 'Пока нет. Например: «Таксистам напоминай чаще», «По воскресеньям не пиши».' : 'Пока нет. Например: «Если спрашивали про часы, напоминай чаще», «По воскресеньям не пиши».')]));
+}
+$('remindOn').onchange = async () => { await post('plan', { on: $('remindOn').checked }); drawFollow(); loadTab(); };
+function drawTurns(data) {
+  if (!data) return;
+  const { soon, past, score } = data, none = (text) => [el('li', 'dim empty', text)];
+  $('score').textContent = score.written ? `За 30 дней напомнил: ${score.written}, ответили: ${score.replied}` : '';
+  const line = (at, r, text, tag, look, tools) => {
+    const li = el('li'), name = el('div'), row = el('div', 'row'), open = button('Чат', () => goTo(r.client), 'quiet');
+    name.append(el('b', '', r.title), ' ', el('span', `tag ${look}`, tag));
+    row.append(open, ...tools);
+    li.append(el('span', 'at', at), name, row, el('p', 'dim about', text));
+    return li;
+  };
+  block('soon', [soon, S.settings.remind, S.mode], () => (soon.length ? soon.map((r) => line(soonTime(r.due), r, r.why ? `${r.about}. Отложил: ${r.why}` : r.about, turnName(r), '', [sure('Не писать', async () => { if (await post('remindCancel', { id: r.id })) loadTab(); }, 'quiet')]))
+    : none(S.settings.remind ? 'Сейчас некому. Здесь появятся те, кто начал разговор и замолчал.' : 'Напоминания выключены.')));
+  block('past', [past, S.mode], () => (past.length ? past.map((r) => line(`${today(r.done_at) ? 'сегодня' : date(r.done_at)} ${clock(r.done_at)}`, r, r.status === 'skipped' ? r.why : r.about, ...(r.status === 'skipped' ? ['Не стал писать', 'check'] : r.replied ? ['Есть ответ', 'yes'] : ['Пока молчит', '']), []))
+    : none('Пока ничего. Здесь видно, кому бот написал, кто ответил и кому он решил не писать.')));
 }
 // Удаление только со второго нажатия
 function sure(text, job, cls) {
@@ -637,7 +786,7 @@ document.querySelectorAll('form[data-action]').forEach((form) => {
     const send = form.querySelector('button'), title = send.textContent, { action } = form.dataset;
     send.disabled = true;
     const body = Object.fromEntries(new FormData(form));
-    if (form.id === 'settings') for (const box of ['remind', 'photos']) body[box] = form.elements[box].checked;
+    if (form.id === 'settings') body.photos = form.elements.photos.checked;
     const done = await post(action, body);
     const both = action === 'database' && done?.result === 'both';
     if (action === 'database') $('dbBoth').hidden = !both;

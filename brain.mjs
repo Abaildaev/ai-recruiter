@@ -1,6 +1,7 @@
 // Всё, что касается модели: запросы к DeepSeek, роли и проверка цен.
 import { feed, M, rules, saveSoon, secrets, stages, state } from './store.mjs';
 import { ALL_KINDS } from './mode.mjs';
+import { after } from './web/words.mjs';
 
 const BASE = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
 const MODEL = 'deepseek-flash';
@@ -283,10 +284,18 @@ const listRules = (all, withIds) => Object.entries({ ...ALL_KINDS, ...M().kinds 
   return own.length ? `[${title}]\n${own.map((r) => `${withIds ? `#${r.id} ` : '- '}${r.text}${withIds && r.demo ? ' (пример)' : ''}`).join('\n')}` : '';
 }).filter(Boolean).join('\n\n') || '(пока пусто)';
 
+// Указания, когда напоминать, — не сведения для клиента: держим их отдельно от фактов.
+const facts = () => rules.all().filter((r) => r.kind !== 'follow');
+const wishes = () => rules.all().filter((r) => r.kind === 'follow').map((r) => `- ${r.text}`).join('\n');
+const FOLLOW = (example) => `- follow_up: с чем вернуться к человеку, если он замолчит: {"about": "${example}", "at": null}. Когда и сколько раз напоминать, решает программа. at заполняй, только если человек сам назвал, когда ему удобно: «в рейсе до пятницы», «после праздников», — {"at": "ГГГГ-ММ-ДД ЧЧ:ММ"}, днём. Верни null, если он отказался, уже решил вопрос в другом месте, попрощался насовсем или разговор закончен и возвращаться не с чем.${wishes() ? `
+  Пожелания владельца о напоминаниях, человеку о них не говори:
+${wishes()}` : ''}
+- remind: если человек сам просит напомнить или написать позже, {"at": "ГГГГ-ММ-ДД ЧЧ:ММ", "about": "о чём"}. Если он назвал точное время встречи или звонка с менеджером, напомни за два часа до него. Считай от текущего времени. Если время неясно, спроси. Иначе null.`;
+
 const sellerPrompt = () => `Ты — ИИ-помощник по продажам магазина «${state.shop}». Ты переписываешься с клиентом в мессенджере.
 
 ДАННЫЕ МАГАЗИНА. Это единственный источник фактов:
-${listRules(rules.all())}
+${listRules(facts())}
 
 КАК ОБЩАТЬСЯ
 - Пиши как внимательный живой продавец: 1–3 коротких предложения, без списков, заголовков и канцелярита.
@@ -314,8 +323,7 @@ ${MEDIA}
 
 ПАМЯТЬ И НАПОМИНАНИЯ
 - note: всё важное о клиенте одной-двумя фразами: что ищет, что заказал, вкусы. Узнал новое — перепиши заметку целиком, иначе null. Телефоны, адреса, здоровье и другое личное не записывай.
-- follow_up: если клиент выбирает, но ещё не заказал и не отказался, коротко напиши, о чём напомнить, если он замолчит. Иначе null.
-- remind: если клиент сам просит напомнить или написать позже, {"at": "ГГГГ-ММ-ДД ЧЧ:ММ", "about": "о чём"}. Считай от текущего времени. Если время неясно, спроси. Иначе null.
+${FOLLOW('что выбирал и чем ему помочь')}
 - stop: true, если клиент просит больше ему не писать. Иначе false.
 
 Ответь одним объектом JSON:
@@ -367,7 +375,17 @@ function conversation({ client, history, openQuestions = [], lead, past, planned
   ];
 }
 // Что владелец сам написал этому клиенту, тоже считается известным.
-const knownFor = (history) => knownNumbers([...rules.all().map((r) => r.text), ...history.filter((m) => m.owner).map((m) => m.content)].join('\n'));
+const knownText = (history) => [...facts().map((r) => r.text), ...history.filter((m) => m.owner).map((m) => m.content)];
+const knownFor = (history) => knownNumbers(knownText(history).join('\n'));
+
+// Что из ответа модели касается будущего: вернуться, напомнить или больше не писать.
+function later(raw) {
+  const about = str(typeof raw.follow_up === 'object' ? raw.follow_up?.about : raw.follow_up, 300);
+  return {
+    followUp: about && { about, at: parseWhen(raw.follow_up.at) }, stop: raw.stop === true,
+    remind: raw.remind && typeof raw.remind === 'object' ? { at: parseWhen(raw.remind.at), about: str(raw.remind.about, 300), also: raw.remind.also === true } : null,
+  };
+}
 
 export async function askSeller(context) {
   const { history, openQuestions } = context;
@@ -381,8 +399,7 @@ export async function askSeller(context) {
       ? { name: str(raw.lead.name, 100), phone: str(raw.lead.phone, 60), items: str(raw.lead.order, 500), amount: orderTotal(raw, known) } : null;
     const answer = {
       reply: str(raw.reply), ask: str(raw.ask_owner, 500), lead,
-      note: str(raw.note, 600), followUp: str(raw.follow_up, 300), stop: raw.stop === true,
-      remind: raw.remind && typeof raw.remind === 'object' ? { at: parseWhen(raw.remind.at), about: str(raw.remind.about, 300), also: raw.remind.also === true } : null,
+      note: str(raw.note, 600), ...later(raw),
     };
     const bad = strangeNumbers(`${answer.reply}\n${lead?.items || ''}`, known, raw.calc);
     if (answer.reply && !bad.length) {
@@ -407,7 +424,7 @@ export const label = (text) => text.split(':')[0].trim().slice(0, 60); // «Ст
 const recruiterPrompt = () => `Ты — ИИ-помощник по найму в компании «${state.shop}». Ты переписываешься в мессенджере с человеком, который откликнулся на вакансию.
 
 ДАННЫЕ КОМПАНИИ. Это единственный источник фактов:
-${listRules(rules.all().filter((r) => r.kind !== 'ask'))}
+${listRules(facts().filter((r) => r.kind !== 'ask'))}
 
 АНКЕТА. Что узнать у кандидата. После двоеточия — требование компании:
 ${asks().map((r) => `#${r.id} ${r.text}`).join('\n') || '(вопросов нет, узнай только имя и телефон)'}
@@ -458,8 +475,7 @@ ${MEDIA}
 
 ПАМЯТЬ И НАПОМИНАНИЯ
 - note: что человеку важно в работе и что смущает, одной-двумя фразами: «Важно: чаще быть дома. Смущает: долгие рейсы». Это прочитает менеджер перед звонком. Узнал новое — перепиши заметку целиком, иначе null. Личное, вроде здоровья и семьи, не записывай.
-- follow_up: если анкета не закончена и человек не отказался, коротко напиши, с чем к нему вернуться, если он замолчит: что ему было важно и какой факт из данных на это отвечает. Иначе null.
-- remind: если человек сам просит напомнить или написать позже, {"at": "ГГГГ-ММ-ДД ЧЧ:ММ", "about": "о чём"}. Считай от текущего времени. Если время неясно, спроси. Иначе null.
+${FOLLOW('что ему было важно и какой факт из данных на это отвечает')} Анкета уже собрана — тоже null.
 - stop: true, если человек просит больше ему не писать. Иначе false.
 
 Ответь одним объектом JSON:
@@ -516,7 +532,7 @@ function merge(profile, fresh) {
 
 export async function askRecruiter(context) {
   const { client, history, openQuestions, lead, past, planned } = context;
-  const chat = conversation(context), known = knownFor(history), data = rules.all().map((r) => r.text).join('\n');
+  const chat = conversation(context), known = knownFor(history), data = facts().map((r) => r.text).join('\n');
   const before = history.filter((m) => m.role === 'assistant').map((m) => m.content).join('\n');
   let fix = [], profile = client.profile, name = client.real_name;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -529,8 +545,7 @@ export async function askRecruiter(context) {
     const complete = filled && (!past || raw.again === true); // прежние ответы — ещё не новая анкета
     const answer = {
       reply: str(raw.reply), ask: str(raw.ask_owner, 500), profile, name, complete,
-      note: str(raw.note, 600), followUp: str(raw.follow_up, 300), stop: raw.stop === true,
-      remind: raw.remind && typeof raw.remind === 'object' ? { at: parseWhen(raw.remind.at), about: str(raw.remind.about, 300), also: raw.remind.also === true } : null,
+      note: str(raw.note, 600), ...later(raw),
     };
     const bad = strangeNumbers(answer.reply, known, null);
     const early = !complete && !lead && /(?<![а-яё])(передал|передала|передан[аыо]?|отправил|отправила)(?![а-яё])[^.!?]*(анкет|ответ|данн|менеджер)/i.test(answer.reply);
@@ -577,16 +592,38 @@ why — причина в нескольких словах для "no" и "chec
 }
 export const verdictOf = (answers) => (answers.some((a) => a.fits === 'no') ? 'no' : answers.some((a) => a.fits === 'check') ? 'check' : 'yes');
 
-// Напоминание: клиент замолчал (nudge) или сам просил написать (asked).
-export async function askReminder(context, reminder) {
-  const task = reminder.kind === 'asked'
-    ? `Клиент просил напомнить: ${reminder.about}. Время пришло. Напиши ему об этом одно короткое сообщение.`
-    : hiring() ? `Кандидат замолчал, не закончив анкету. Повод написать: ${reminder.about}. Напиши одно короткое дружелюбное сообщение, на которое захочется ответить: назови один факт из данных, который отвечает на то, что ему было важно, лучше тот, которого он ещё не слышал, и задай один лёгкий вопрос. Не упрекай за молчание, не дави, не торопи, не придумывай условий и «последних мест».`
-    : `Клиент замолчал. Повод написать: ${reminder.about}. Напиши одно короткое дружелюбное сообщение: напомни, на чём остановились, и предложи помощь. Не дави, не торопи, не придумывай скидок и «последних штук».`;
-  const raw = await callJson([...conversation(context), { role: 'system', content: `${task} Пиши на языке клиента, не здоровайся заново и не представляйся. Верни JSON: {"reply": "текст"}` }], 1000);
-  const reply = str(raw.reply, 1000);
-  if (hiring() && pushy(reply, rules.all().map((r) => r.text).join('\n')).length) return '';
-  return reply && !strangeNumbers(reply, knownFor(context.history), null).length ? reply : '';
+// Напоминание. asked — человек сам просил, owner — поручил владелец: такие пишем всегда.
+// nudge — человек замолчал: по переписке решаем, писать сейчас, позже или совсем не писать.
+const WHO = () => (hiring() ? { one: 'Кандидат', stuck: 'не закончив анкету', done: 'нашёл другую работу', fact: 'назови один факт из данных, который отвечает на то, что ему было важно, лучше тот, которого он ещё не слышал' }
+  : { one: 'Клиент', stuck: 'не заказав', done: 'купил в другом месте', fact: 'помоги с выбором: назови один факт из данных, который ему пригодится' });
+export async function askReminder(context, reminder, { force = false, last = false, now = Date.now() } = {}) {
+  const { one, stuck, done, fact } = WHO(), step = reminder.kind === 'nudge' ? state.nudges[reminder.step] : null, heard = context.history.filter((m) => m.role === 'user').at(-1)?.at;
+  const decide = reminder.kind === 'nudge' && !force, quiet = Math.max(1, Math.round((now - (heard || now)) / 3600000));
+  const how = `Напиши одно короткое дружелюбное сообщение, на которое захочется ответить: ${fact}, и задай один лёгкий вопрос. Прошлые свои сообщения не повторяй: каждый раз новый повод и другие слова. Не упрекай за молчание, не дави, не торопи, не придумывай условий, скидок и «последних мест».`;
+  const task = reminder.kind === 'asked' ? `${one} просил напомнить: ${reminder.about}. Время пришло. Напиши ему об этом одно короткое сообщение.`
+    : reminder.kind === 'owner' ? `Менеджер поручил написать этому человеку: ${reminder.about}. Передай именно это одним коротким сообщением, своими словами и с учётом вашего разговора. Ничего не обещай сверх поручения.`
+      : `${one} замолчал, ${stuck}. Повод написать: ${reminder.about}.${step?.about ? ` Владелец просит в этом напоминании: ${step.about}.` : ''} ${how}${last ? ' Это последнее напоминание: спокойно дай понять, что больше беспокоить не будешь, а написать он может в любое время.' : ''}${decide ? `
+
+Сначала реши, стоит ли писать. Он молчит примерно ${quiet} ч, ${reminder.step < 0 ? 'владелец попросил написать всем, кто замолчал' : `это напоминание ${reminder.step + 1} из ${state.nudges.length}`}.
+- "skip" — не писать совсем: он отказался, ${done}, просил не писать, раздражён напоминаниями или возвращаться не с чем.
+- "later" — написать позже: он сам назвал срок, который ещё не наступил, или занят до известного времени. Тогда заполни at.
+- "send" — во всех остальных случаях.${wishes() ? `
+Пожелания владельца (тем, кто отказался или просил не писать, не пиши в любом случае):
+${wishes()}` : ''}` : ''}`;
+  const form = decide ? '{"decision": "send", "at": null, "why": "причина в нескольких словах, её прочитает владелец", "reply": "текст"}. at — "ГГГГ-ММ-ДД ЧЧ:ММ" или null' : '{"reply": "текст"}';
+  const chat = [...conversation(context), { role: 'system', content: `${task}\n\nПиши на языке человека, не здоровайся заново и не представляйся. Верни JSON: ${form}.` }];
+  const data = facts().map((r) => r.text).join('\n'), known = knownNumbers([...knownText(context.history), ...(reminder.kind === 'owner' ? [reminder.about] : []), step?.about || ''].join('\n'));
+  const flat = (text) => text.toLowerCase().replace(/[^a-zа-яё\d]+/g, ' ').trim(), before = new Set(context.history.filter((m) => m.role === 'assistant').map((m) => flat(m.content)));
+  let fix = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const raw = await callJson([...chat, ...fix], 1200), why = str(raw.why, 200);
+    if (decide && raw.decision === 'skip') return { decision: 'skip', why: why || 'возвращаться не с чем' };
+    if (decide && raw.decision === 'later' && parseWhen(raw.at, now)) return { decision: 'later', at: parseWhen(raw.at, now), why };
+    const reply = str(raw.reply, 1000), bad = strangeNumbers(reply, known, null), push = hiring() ? pushy(reply, data) : [], again = before.has(flat(reply));
+    if (reply && !bad.length && !push.length && !again) return { decision: 'send', reply, why };
+    fix = [{ role: 'system', content: `Сообщение не отправлено: ${bad.length ? `чисел ${bad.join(', ')} нет в данных` : push.length ? `«${push.join(' ')}» — это давление или обещание, которого нет в данных` : again ? 'ты это уже писал слово в слово' : 'поле reply пустое'}. Напиши по-другому.` }];
+  }
+  return { decision: 'send', reply: '' };
 }
 
 // ---------- Ученик: превращает слова владельца в записи ----------
@@ -601,6 +638,24 @@ const INTERVIEW = (topics) => `РАССПРОС
 - Вне расспроса next оставляй пустым.
 - Записи с пометкой «(пример)» выдуманы и показывают, как это выглядит. За настоящие их не считай. Когда владелец назвал своё того же вида, вместе с новой записью удали примеры, которые ей мешают.`;
 
+// План напоминаний: до пяти шагов, от часа до месяца, по возрастанию.
+export const PLAN_MAX = 5;
+export function cleanSteps(list) {
+  const steps = (Array.isArray(list) ? list : []).map((x) => ({ hours: Math.round(Number(x?.hours ?? x)), about: str(x?.about, 200) })).filter((x) => x.hours >= 1 && x.hours <= 720).sort((a, b) => a.hours - b.hours);
+  return steps.filter((x, i) => i === 0 || x.hours !== steps[i - 1].hours).slice(0, PLAN_MAX);
+}
+export const planText = (steps = state.nudges) => steps.map((x) => `${after(x.hours)}${x.about ? ` (${x.about})` : ''}`).join(', ');
+
+const REMINDERS = () => `НАПОМИНАНИЯ. Если человек замолчал, помощник пишет ему сам: по плану, а стоит ли писать, каждый раз решает по переписке. Днём, с ${state.dayFrom} до ${state.dayTo} часов.
+Сейчас: ${state.remind ? planText() : 'выключены'}.
+- Владелец меняет, через сколько и сколько раз напоминать: {"op": "plan", "on": true, "steps": [{"hours": 3, "about": ""}, {"hours": 24, "about": "предложить созвон"}]}. steps — весь новый план целиком, от 1 до ${PLAN_MAX} напоминаний, часы считаются от последнего сообщения человека. about — о чём это напоминание, если владелец сказал. «Дожимай», «напоминай несколько раз» без чисел — предложи план сам. Выключить: {"op": "plan", "on": false}.
+- Владелец говорит, кому, когда или как напоминать, а кому нет: это запись kind "follow", например «Таксистам напоминай настойчивее», «По воскресеньям не пиши».
+- Владелец просит написать или напомнить одному человеку: {"op": "write", "who": "имя в именительном падеже или @ник, как назвал владелец", "at": "ГГГГ-ММ-ДД ЧЧ:ММ", "about": "что написать"}. at — "now", если прямо сейчас. Время не назвал — спроси в reply.
+- Просит написать всем, кто начал и замолчал: {"op": "write", "group": "unfinished", "at": "now", "about": "с чем вернуться"}.
+- Просит больше не писать одному человеку: {"op": "quiet", "who": "имя"}.
+- Спрашивает, кому и когда помощник собирается написать: {"op": "list"}.
+- Давление, ложная срочность и выдуманные «последние места» не нужны даже в напоминаниях: такое не записывай, а в reply предложи честный повод.`;
+
 const hiringTeacher = () => `Ты помогаешь владельцу компании «${state.shop}» обучать ИИ-рекрутёра. Владелец пишет обычными словами, а ты превращаешь это в изменения записей, по которым рекрутёр общается с кандидатами.
 
 ТЕКУЩИЕ ЗАПИСИ
@@ -613,6 +668,7 @@ ${listRules(rules.all(), true)}
 - rule — условия работы: выплаты, оформление, штрафы, испытательный срок.
 - answer — готовый ответ на частый вопрос.
 - style — как разговаривать.
+- follow — кому, когда и как напоминать, а кому нет.
 
 ПРАВИЛА
 - Общие слова вроде «лучшие условия», «дружный коллектив», «достойная оплата» не записывай: они никого не убеждают. Спроси в reply, что за ними стоит: цифра, срок, пример.
@@ -627,7 +683,9 @@ ${listRules(rules.all(), true)}
 - Если владелец поправляет предложение, которое ещё ждёт подтверждения, верни исправленные изменения целиком и поставь replaces_pending: true.
 - Не пиши, что уже сохранил: владелец сначала подтвердит.
 
-${INTERVIEW('кто нужен и сколько платите; график, маршруты, машина; чем ваша работа лучше других: конкретные выгоды; что узнать у кандидата и какие требования; выплаты, оформление, испытательный срок; о чём чаще всего спрашивают; как разговаривать')}
+${REMINDERS()}
+
+${INTERVIEW('кто нужен и сколько платите; график, маршруты, машина; чем ваша работа лучше других: конкретные выгоды; что узнать у кандидата и какие требования; выплаты, оформление, испытательный срок; о чём чаще всего спрашивают; как разговаривать; напоминать ли тем, кто замолчал')}
 
 Ответь одним объектом JSON:
 {"changes": [{"op": "add", "kind": "ask", "text": "..."}, {"op": "update", "id": 3, "text": "..."}, {"op": "delete", "id": 4}, {"op": "shop", "text": "новое название компании"}], "replaces_pending": false, "warning": "", "next": "", "reply": "..."}
@@ -646,13 +704,15 @@ ${listRules(rules.all(), true)}
 - Если новое противоречит нескольким записям, измени или удали каждую.
 - Записывай сам факт или правило, а не готовую реплику целиком. Дословный ответ сохраняй, только если владелец просит отвечать именно так.
 - Сохраняй числа, цены и валюту ровно так, как их назвал владелец. Ничего не добавляй от себя.
-- kind: product — товар или услуга; rule — условия: доставка, оплата, возврат, скидки; answer — готовый ответ на вопрос; style — как разговаривать.
+- kind: product — товар или услуга; rule — условия: доставка, оплата, возврат, скидки; answer — готовый ответ на вопрос; style — как разговаривать; follow — кому, когда и как напоминать, а кому нет.
 - Если владелец спрашивает, ответь в reply по записям, changes оставь пустым.
 - Если непонятно, что запомнить, задай в reply один короткий уточняющий вопрос, changes оставь пустым.
 - Если владелец поправляет предложение, которое ещё ждёт подтверждения, верни исправленные изменения целиком и поставь replaces_pending: true.
 - Не пиши, что уже сохранил: владелец сначала подтвердит.
 
-${INTERVIEW('что продаёте и почём; что есть в наличии; доставка и оплата; возврат и гарантия; скидки; о чём чаще всего спрашивают; как разговаривать')}
+${REMINDERS()}
+
+${INTERVIEW('что продаёте и почём; что есть в наличии; доставка и оплата; возврат и гарантия; скидки; о чём чаще всего спрашивают; как разговаривать; напоминать ли тем, кто замолчал')}
 
 Ответь одним объектом JSON:
 {"changes": [{"op": "add", "kind": "rule", "text": "..."}, {"op": "update", "id": 3, "text": "..."}, {"op": "delete", "id": 4}, {"op": "shop", "text": "новое название магазина"}], "replaces_pending": false, "next": "", "reply": "..."}`;
@@ -661,18 +721,19 @@ export async function askTeacher(text, { context = '', pending = '' } = {}) {
   const recent = (await feed.recent(60)).slice(0, -1).filter((m) => !m.question && !m.lead && !m.client).slice(-12).map((m) => (m.author === 'owner'
     ? { role: 'user', content: m.text.slice(0, 1500) }
     : { role: 'assistant', content: JSON.stringify(m.changes ? { changes: m.changes, reply: '' } : { changes: [], reply: m.text.slice(0, 1500) }) }));
-  const notes = [context, pending && `Ждёт подтверждения: ${pending}`].filter(Boolean).join('\n\n');
+  const notes = [`Сейчас ${dateText(Date.now())}.`, context, pending && `Ждёт подтверждения: ${pending}`].filter(Boolean).join('\n\n');
   const messages = [
     { role: 'system', content: teacherPrompt() },
     ...recent,
-    ...(notes ? [{ role: 'system', content: notes }] : []),
+    { role: 'system', content: notes },
     { role: 'user', content: text },
   ];
   let raw = await callJson(messages, 16000);
   // Модель иногда пишет «запомню», но сами изменения не присылает. Тогда владелец решил бы, что всё сохранено.
   const claims = (r) => !r.changes?.length && /понял так|запомн|запиш|запис[аы]л|сохран|➕|✏️|🗑/i.test(str(r.reply));
-  if (claims(raw)) {
-    raw = await callJson([...messages, { role: 'system', content: 'Ты написал, что запоминаешь, но changes пустой, и ничего не изменится. Если нужно изменить записи, верни их в changes. Если нет, ответь без слов «запомню» и «сохраню».' }], 16000);
+  const promises = !raw.changes?.length && /(?<![а-яё])(?:напишу|напомню|отправлю|буду напоминать)(?![а-яё])/i.test(str(raw.reply));
+  if (claims(raw) || promises) {
+    raw = await callJson([...messages, { role: 'system', content: 'Ты написал, что сделаешь это, но changes пустой, и ничего не произойдёт. Если нужно изменить записи, напоминания или написать человеку, верни это в changes. Если нет, ответь без слов «запомню», «сохраню» и «напишу».' }], 16000);
     if (claims(raw)) raw = { reply: 'Не получилось превратить это в запись. Скажите, пожалуйста, другими словами.' };
   }
 
@@ -681,6 +742,17 @@ export async function askTeacher(text, { context = '', pending = '' } = {}) {
     const id = Number(c?.id), body = str(c?.text, 1500);
     if (c?.op === 'delete' && exists(id)) return { op: 'delete', id };
     if (c?.op === 'update' && exists(id) && body) return { op: 'update', id, text: body };
+    if (c?.op === 'plan') {
+      const steps = cleanSteps(c.steps);
+      return c.on === false ? { op: 'plan', on: false } : { op: 'plan', on: true, steps: steps.length ? steps : state.nudges };
+    }
+    if (c?.op === 'write' && str(c.about)) {
+      const at = c.at === 'now' ? 'now' : parseWhen(c.at), who = str(c.who, 100), about = str(c.about, 500);
+      if (!at) return { op: 'unclear', text: 'Когда написать? Назовите день и время или скажите «сейчас».' };
+      return c.group === 'unfinished' ? { op: 'write', group: 'unfinished', at, about } : who ? { op: 'write', who, at, about } : null;
+    }
+    if (c?.op === 'quiet' && str(c.who)) return { op: 'quiet', who: str(c.who, 100) };
+    if (c?.op === 'list') return { op: 'list' };
     if (c?.op === 'shop' && body) return { op: 'shop', text: body.slice(0, 100) };
     if (c?.op === 'add' && body) return { op: 'add', kind: M().kinds[c.kind] ? c.kind : 'rule', text: body };
     return null;

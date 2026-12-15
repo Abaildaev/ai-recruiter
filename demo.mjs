@@ -1,5 +1,19 @@
 // Выдуманные клиенты за последний месяц: показывают, как выглядит заполненная CRM. Удаляются одной кнопкой.
 const HOUR = 3600000, DAY = 24 * HOUR;
+// Замолчавшие: одним бот уже напомнил, кому-то писать не стал, кому-то напишет завтра.
+function silence({ i, now, talk, at, about, words, reason, back }) {
+  const sent = (step, when, why = 'молчит, возвращаться есть с чем') => { talk.push({ role: 'assistant', content: words[step % words.length], at: when }); return { kind: 'nudge', about, due: when, step, status: 'sent', why, done_at: when }; };
+  const tomorrow = new Date(now + DAY); tomorrow.setHours(10 + (i % 5), (i * 13) % 60, 0, 0);
+  // Пишет он только днём
+  const daytime = (ms) => { const d = new Date(ms); if (d.getHours() >= 20) d.setDate(d.getDate() + 1); if (d.getHours() >= 20 || d.getHours() < 10) d.setHours(10, (i * 7) % 60, 0, 0); return d.getTime(); };
+  const first = Math.min(daytime(at(180)), now - 2 * HOUR);
+  if (i > 20) return [sent(0, first), { kind: 'nudge', about, due: tomorrow.getTime(), step: 1, status: 'waiting' }];
+  if (i % 3 === 0) { talk.push({ role: 'user', content: i % 2 ? `Спасибо, уже ${reason}` : 'Спасибо, уже не актуально', at: at(30) }); return [{ kind: 'nudge', about, due: first, step: 0, status: 'skipped', why: reason, done_at: first }]; }
+  const list = [sent(0, first)];
+  if (i % 2) { list.push(sent(1, Math.min(now - HOUR, daytime(first + 21 * HOUR)))); return list; }
+  talk.push({ role: 'user', content: back, at: Math.min(now - HOUR, first + 40 * 60000) });
+  return list;
+}
 const NAMES = ['Айгуль', 'Марат', 'Ольга', 'Тимур', 'Дана', 'Игорь', 'Асель', 'Руслан', 'Елена', 'Бекзат', 'Нина', 'Азамат', 'Света', 'Данияр', 'Мария', 'Эрлан', 'Жанна', 'Павел', 'Камила', 'Артём', 'Лейла', 'Нурлан', 'Вера', 'Санжар', 'Алина', 'Кирилл', 'Мээрим', 'Олег'];
 const GOODS = [
   { ask: 'Здравствуйте! Есть наушники для бега?', reply: 'Здравствуйте! Я ИИ-помощник магазина. Есть Air One за $49, чёрные и белые, до 30 часов с кейсом. Какой цвет вам ближе?', note: 'Ищет наушники для бега.', items: 'Наушники Air One, 1 шт', amount: 52 },
@@ -37,6 +51,7 @@ export function demoPeople(now = Date.now()) {
       person.question = { text: 'Какая гарантия на товар?', at: at(7), open: now - came < 12 * DAY, alerted: true };
       if (!person.question.open) talk.push({ role: 'assistant', content: 'Гарантия 12 месяцев, меняем в магазине.', owner: true, author: 'Менеджер', at: at(40) });
     } else talk.push({ role: 'user', content: 'Спасибо, подумаю', at: at(5) }, { role: 'assistant', content: 'Конечно! Если появятся вопросы, пишите.', at: at(6) });
+    if (fate === 'quiet') person.reminders = silence({ i, now, talk, at, about: 'помочь с выбором', words: ['Подсказать, чем модели отличаются? Вам важнее цена или время работы?', 'Доставка по городу занимает один день. Какой цвет вам ближе?'], reason: 'купил в другом месте', back: 'Да, расскажите про доставку' });
     person.last_at = talk.at(-1).at;
     return person;
   });
@@ -89,6 +104,7 @@ export function demoDrivers(now = Date.now()) {
       person.question = { text: 'За чей счёт бензин?', at: at(8), open: i > 15, alerted: true };
       if (!person.question.open) talk.push({ role: 'assistant', content: 'Бензин за счёт компании.', owner: true, author: 'Менеджер', at: at(40) });
     }
+    if (fate === 'quiet') person.reminders = silence({ i, now, talk, at, about: truck ? 'чаще быть дома' : 'ремонт не за свой счёт', words: truck ? ['После рейса у нас 10 дней подряд дома. Сколько лет вы уже на фуре?', 'Маршрут на месяц известен заранее. Рассказать, как проходит первый рейс?'] : ['Ремонт и обслуживание машины оплачивает компания. Какой у вас стаж?', 'Машину можно забирать домой. Вам удобнее дневные смены или ночные?'], reason: 'нашёл другую работу', back: 'Да, интересно. А когда можно подъехать?' });
     person.last_at = talk.at(-1).at;
     return person;
   });

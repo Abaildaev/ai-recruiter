@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <title>ИИ-продавец</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b4fa0'/%3E%3Crect x='3' y='3' width='26' height='26' rx='5' fill='none' stroke='%23fff' stroke-width='1.6'/%3E%3Cpath d='M14 24V15H9l7-8 7 8h-5v9z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffcc00'/%3E%3Cpath d='M12.6 5h6.8L26 27H6z' fill='%2315181c'/%3E%3Cpath d='M16 7.5v4M16 14.5v4.5M16 22v5' stroke='%23ffcc00' stroke-width='2.2'/%3E%3C/svg%3E">
 <link rel="preload" href="/onest-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
 </head>
@@ -25,7 +25,7 @@
 
 <div class="app" id="app" hidden>
   <header class="side">
-    <p class="sign brand" id="brand"></p>
+    <p class="brand"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="6" fill="#ffcc00"/><path d="M12.6 5h6.8L26 27H6z" fill="#15181c"/><path d="M16 7.5v4M16 14.5v4.5M16 22v5" stroke="#ffcc00" stroke-width="2.2"/></svg><span><b id="brand"></b><small id="job"></small></span></p>
     <nav id="nav" aria-label="Разделы"></nav>
     <p class="state" id="botState" hidden></p>
     <p class="me"><span id="meName"></span><button class="small" id="logout">Выйти</button></p>
@@ -40,7 +40,7 @@
       <section class="card start" id="start" hidden></section>
       <section class="nobody" id="nobody" hidden></section>
       <div id="report">
-        <section class="sign path" id="path" aria-label="Путь клиента"></section>
+        <section class="path" id="path" aria-label="Путь клиента"></section>
         <div class="tiles" id="tiles"></div>
         <div class="cols">
           <section class="card wide"><div class="row"><h2 id="chartTitle">Выручка по дням</h2><p class="dim" id="chartNote"></p></div><div class="chart" id="chart"></div>
@@ -57,32 +57,51 @@
     </div>
 
     <div class="page" data-page="clients" hidden>
-      <div class="top"><h1>Чаты</h1></div>
       <div class="split" id="split">
-        <section class="side-list"><input id="search" type="search" placeholder="Имя, телефон или слово" aria-label="Поиск клиентов"><div class="pick" id="filter" role="group" aria-label="Кого показать"></div><div class="people" id="people"></div></section>
+        <section class="side-list"><h1>Чаты</h1><input id="search" type="search" placeholder="Имя, телефон или слово" aria-label="Поиск клиентов"><div class="pick" id="filter" role="group" aria-label="Кого показать"></div><div class="people" id="people"></div></section>
         <section class="person" id="person"><p class="dim empty">Выберите клиента.</p></section>
       </div>
     </div>
 
     <div class="page" data-page="teach" hidden>
-      <div class="top"><h1>Бот</h1><p class="dim">Научите и сразу проверьте, как он отвечает.</p></div>
+      <div class="top"><h1>Обучение</h1><p class="dim">Научите и сразу проверьте, как бот отвечает. Что он уже знает, видно в «Базе знаний».</p></div>
       <div class="halves">
         <section class="chat" aria-label="Обучение">
-          <div class="head"><div><h2>Обучение</h2><p class="dim">Вы — владелец. Пишите обычными словами.</p></div>
+          <div class="head"><div><h2>Вы учите</h2><p class="dim">Пишите обычными словами: условия, напоминания, кому написать.</p></div>
             <span class="row push"><button class="small" id="interview">Расспроси меня</button></span></div>
           <div class="log" id="feed"></div>
           <div class="mode" id="mode" hidden><span id="modeText"></span><button class="small" id="modeOff">Отмена</button></div>
           <form class="composer" id="teachForm"><textarea id="lesson" rows="1" placeholder="Запомни: …" aria-label="Что запомнить"></textarea><button class="primary">Отправить</button></form>
         </section>
         <section class="chat" aria-label="Проверка">
-          <div class="head"><div><h2>Проверка</h2><p class="dim">Вы — клиент. Так бот отвечает людям.</p></div>
-            <span class="row push"><button class="small" id="nudge">Если замолчу?</button><button class="small" data-do="resetTest">Заново</button></span></div>
+          <div class="head"><div><h2>Вы проверяете</h2><p class="dim">Пишите как клиент. Так бот отвечает людям.</p></div>
+            <span class="row push"><button class="small" id="nudge">А если замолчу?</button><button class="small" data-do="resetTest">Заново</button></span></div>
           <div class="log" id="test"></div>
           <form class="composer" id="testForm"><textarea id="client" rows="1" placeholder="Здравствуйте, …" aria-label="Сообщение от клиента"></textarea><button class="primary">Отправить</button></form>
         </section>
       </div>
-      <div class="top"><div><h2 class="large">База знаний</h2><p class="dim">Всё, что знает бот. Отвечает он только по этим записям, а чего здесь нет, спрашивает у вас.</p></div><button class="small push" id="demoRules" data-do="removeDemo">Удалить пример</button></div>
-      <div class="knows" id="rules"></div>
+    </div>
+
+    <div class="page" data-page="know" hidden>
+      <div class="top"><h1>База знаний</h1><p class="dim">Бот отвечает только по этим записям. Чего здесь нет, он спрашивает у вас.</p><button class="small push" id="demoRules" data-do="removeDemo">Удалить пример</button></div>
+      <form class="ask"><textarea rows="1" id="knowAsk" aria-label="Что добавить или поменять"></textarea><button class="primary">Отправить</button></form>
+      <div class="answer" hidden></div>
+      <div class="know">
+        <div class="index"><input id="knowSearch" type="search" placeholder="Найти запись" aria-label="Найти запись"><div id="knowNav"></div></div>
+        <div id="rules"></div>
+      </div>
+    </div>
+
+    <div class="page" data-page="follow" hidden>
+      <div class="top"><h1>Напоминания</h1><p class="dim" id="score"></p><label class="check push"><input type="checkbox" class="switch" id="remindOn"> <span id="remindText"></span></label></div>
+      <section class="route" id="plan" aria-label="План напоминаний"></section>
+      <form class="ask"><textarea rows="1" id="followAsk" aria-label="Что поменять в напоминаниях"></textarea><button class="primary">Отправить</button></form>
+      <div class="answer" hidden></div>
+      <div class="pair">
+        <section class="card"><h2>Кому напишет</h2><ul class="turns" id="soon"></ul></section>
+        <section class="card"><h2>Что уже сделал</h2><ul class="turns" id="past"></ul></section>
+      </div>
+      <section class="card"><div class="row"><h2>Ваши пожелания</h2><p class="dim">Кому напоминать, а кому нет. Бот учитывает их перед каждым сообщением.</p></div><ul class="list" id="wishes"></ul></section>
     </div>
 
     <div class="page" data-page="setup" hidden>
@@ -126,14 +145,12 @@
           <div><div class="pick" id="modes" role="group" aria-label="Режим"></div></div>
         </div>
         <div class="step">
-          <div><h3>Напоминания и фото</h3><p class="dim"><span id="quiet">Если клиент выбирал и замолчал</span>, бот один раз напишет сам, не чаще раза в неделю и только днём. Голосовые до двух минут и фото бот понимает: для этого они уходят в DeepSeek.</p></div>
+          <div><h3>Фото и время</h3><p class="dim">Голосовые до двух минут и фото бот понимает: для этого они уходят в DeepSeek. Первым он пишет только днём.</p></div>
           <form data-action="settings" id="settings">
             <label class="check"><input type="checkbox" class="switch" name="photos"> Бот смотрит присланные фото</label>
-            <label class="check"><input type="checkbox" class="switch" name="remind"> Напоминать тем, кто замолчал</label>
             <div class="fields">
-              <label>Через сколько часов<input type="number" name="remindHours" min="1" max="720"></label>
-              <label>Не раньше, час<input type="number" name="dayFrom" min="0" max="23"></label>
-              <label>Не позже, час<input type="number" name="dayTo" min="1" max="24"></label>
+              <label>Писать первым с, час<input type="number" name="dayFrom" min="0" max="23"></label>
+              <label>И до, час<input type="number" name="dayTo" min="1" max="24"></label>
               <label>Часовой пояс<select name="zone"></select></label>
               <label id="currencyField">Валюта<input name="currency" maxlength="8" placeholder="сама"></label>
             </div>
@@ -167,7 +184,7 @@
           </div>
         </div>
         <div class="step">
-          <div><h3>Адрес сайта</h3><p class="dim">Чтобы сайт открывался из интернета, нужны сервер и домен. Их подключает Hermes по инструкции.</p></div>
+          <div><h3>Адрес сайта</h3><p class="dim">Чтобы сайт открывался из интернета, нужен сервер. Домен покупать не обязательно: подойдёт бесплатный адрес от хостинга. Всё подключает Hermes по инструкции.</p></div>
           <div>
             <p id="siteNow"></p>
             <form data-action="domain" id="domainForm"><input name="domain" placeholder="crm.example.com" autocapitalize="none" aria-label="Адрес сайта"><button>Сохранить</button></form>

@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS seller.tg_refs(message bigint PRIMARY KEY, question b
 CREATE TABLE IF NOT EXISTS seller.inbox(id bigint PRIMARY KEY, data jsonb NOT NULL, ${AT});
 ALTER TABLE seller.messages ADD COLUMN IF NOT EXISTS failed boolean NOT NULL DEFAULT false;
 ALTER TABLE seller.proposals ADD COLUMN IF NOT EXISTS next text NOT NULL DEFAULT '';
+ALTER TABLE seller.feed ADD COLUMN IF NOT EXISTS personal boolean NOT NULL DEFAULT false;
+ALTER TABLE seller.reminders ADD COLUMN IF NOT EXISTS step integer NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS since timestamptz,
+  ADD COLUMN IF NOT EXISTS moved integer NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS why text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS done_at timestamptz;
 ${TABLES.map((t) => `ALTER TABLE seller.${t} ENABLE ROW LEVEL SECURITY;`).join('\n')}
 `; // защита строк без разрешений: снаружи, через публичный ключ Supabase, таблицы не прочитать
 
@@ -175,7 +178,8 @@ const defaults = () => ({
   photos: true, // бот смотрит присланные фото (они уходят в DeepSeek)
   mode: 'hiring', sources: [], // sources: откуда приходят люди, у каждого объявления своя ссылка
   shop: 'Пример', owner: null, linkCode: newCode(), tgOffset: 0, spent: 0,
-  remind: true, remindHours: 24, dayFrom: 10, dayTo: 20,
+  // nudges: через сколько часов после последнего сообщения человека бот напомнит о себе и о чём. Писать ли, он каждый раз решает сам.
+  remind: true, nudges: [{ hours: 3, about: '' }, { hours: 24, about: '' }, { hours: 72, about: '' }], dayFrom: 10, dayTo: 20,
   zone: Intl.DateTimeFormat().resolvedOptions().timeZone, currency: '', domain: '',
 });
 export const state = defaults();
@@ -226,7 +230,11 @@ async function loadStages() {
 export const reload = async () => { await gate; await loadRules(); await loadStages(); };
 async function load() {
   const [saved] = await db.query("SELECT value FROM seller.kv WHERE key = 'state'");
-  if (saved) Object.assign(state, defaults(), { mode: 'sales' }, saved.value); // в первых версиях были только продажи
+  if (saved) {
+    Object.assign(state, defaults(), { mode: 'sales' }, saved.value); // в первых версиях были только продажи
+    if (!saved.value.nudges && saved.value.remindHours !== 24 && saved.value.remindHours) state.nudges = [{ hours: saved.value.remindHours, about: '' }]; // раньше напоминание было одно
+    delete state.remindHours;
+  }
   useZone(state.zone);
   await loadRules();
   await loadStages();
@@ -376,7 +384,8 @@ export const proposals = {
 };
 
 export const feed = {
-  add: (item) => insert('feed', item),
+  add: (item) => insert('feed', item), // personal: здесь названы люди, Hermes этого не видит
+  hide: (id) => change('feed', id, { personal: true }),
   // waiting: предложение ещё не подтверждено или вопрос ещё без ответа
   recent: async (n) => (await q(`SELECT f.*, (p.id IS NOT NULL OR coalesce(w.open, false)) AS waiting FROM seller.feed f
     LEFT JOIN seller.proposals p ON p.id = f.proposal LEFT JOIN seller.questions w ON w.id = f.question
@@ -389,6 +398,25 @@ export const clients = {
     ON CONFLICT(id) DO UPDATE SET name = excluded.name, username = excluded.username RETURNING *`, [String(id), name, username]),
   update: (id, row) => change('clients', String(id), row),
   remove: (id) => q('DELETE FROM seller.clients WHERE id = $1', [String(id)]),
+  // Владелец называет человека по имени, нику или последним цифрам телефона. Несколько ответов — пусть уточнит.
+  async find(who) {
+    const clean = (text) => String(text).toLowerCase().replace(/ё/g, 'е'), wanted = clean(who).trim(), digits = wanted.replace(/\D/g, '');
+    const all = await q("SELECT * FROM seller.clients WHERE id NOT SIMILAR TO '(test|demo)-%' ORDER BY last_at DESC LIMIT 5000");
+    const nick = wanted.replace(/^@/, ''), exact = all.filter((c) => c.username && clean(c.username) === nick);
+    if (exact.length || wanted.startsWith('@')) return exact;
+    if (digits.length >= 4 && !/[a-zа-я]/.test(wanted)) return all.filter((c) => c.phones.some((p) => p.replace(/\D/g, '').endsWith(digits)));
+    const split = (text) => clean(text).split(/[^a-zа-я\d]+/).filter(Boolean), asked = split(who);
+    // «Мирбеку» и «Мирбек» — одно имя: сравниваем начало слова
+    const near = (a, b) => { const short = Math.min(a.length, b.length); let same = 0; while (same < short && a[same] === b[same]) same++; return Math.abs(a.length - b.length) <= 2 && same >= Math.max(3, short - 1); };
+    const fits = (match) => all.filter((c) => { const own = split(`${c.real_name} ${c.name}`); return asked.length && asked.every((word) => own.some((part) => match(part, word))); });
+    const same = fits((a, b) => a === b);
+    return same.length ? same : fits(near);
+  },
+  // Начали разговор и замолчали: анкета не закончена, заявки нет.
+  unfinished: (since, quiet) => q(`SELECT c.* FROM seller.clients c WHERE ${REAL.replace('client', 'c.id')} AND NOT c.silent AND NOT c.paused AND NOT c.blocked
+    AND c.last_at BETWEEN $1 AND $2 AND EXISTS(SELECT 1 FROM seller.messages WHERE client = c.id AND role = 'user')
+    AND NOT EXISTS(SELECT 1 FROM seller.leads WHERE client = c.id) AND NOT EXISTS(SELECT 1 FROM seller.reminders WHERE client = c.id AND kind = 'owner' AND status = 'waiting')
+    ORDER BY c.last_at DESC LIMIT 300`, [when(since), when(quiet)]),
   list: (search = '') => q(`SELECT c.*, (SELECT content FROM seller.messages WHERE client = c.id ORDER BY id DESC LIMIT 1) AS last_text,
       EXISTS(SELECT 1 FROM seller.questions WHERE client = c.id AND open) AS waiting,
       (SELECT status FROM seller.leads WHERE client = c.id ORDER BY id DESC LIMIT 1) AS stage,
@@ -485,12 +513,27 @@ export const sessions = tokens('sessions');
 export const invites = tokens('invites');
 
 export const reminders = {
-  add: (id, kind, about, due) => insert('reminders', { client: String(id), kind, about, due: when(due) }),
+  // kind: nudge — человек замолчал, asked — сам попросил, owner — поручил владелец или сотрудник
+  // step и since: какое это напоминание по счёту и с какого времени считаем молчание
+  add: (id, kind, about, due, { step = 0, since = Date.now() } = {}) => insert('reminders', { client: String(id), kind, about, due: when(due), step, since: when(since) }),
   cancel: (id, kind = null) => q("UPDATE seller.reminders SET status = 'cancelled' WHERE client = $1 AND status = 'waiting' AND ($2::text IS NULL OR kind = $2)", [String(id), kind]),
-  due: (now) => q("SELECT * FROM seller.reminders WHERE status = 'waiting' AND due <= $1 AND client NOT LIKE 'demo-%' ORDER BY due LIMIT 50", [when(now)]),
+  nudges: () => q("SELECT * FROM seller.reminders WHERE status = 'waiting' AND kind = 'nudge' AND client NOT LIKE 'demo-%'"),
+  sentSince: async (id, since) => (await one("SELECT count(*) AS n FROM seller.reminders WHERE client = $1 AND kind = 'nudge' AND status = 'sent' AND done_at >= $2", [String(id), when(since)])).n,
+  // Для страницы: кому бот напишет, кому уже написал или решил не писать и почему
+  soon: () => q(`SELECT r.*, c.name, c.real_name, c.username, c.phones FROM seller.reminders r JOIN seller.clients c ON c.id = r.client WHERE r.status = 'waiting' AND r.${NOT_TEST} ORDER BY r.due LIMIT 100`),
+  past: () => q(`SELECT r.*, c.name, c.real_name, c.username, c.phones, EXISTS(SELECT 1 FROM seller.messages m WHERE m.client = r.client AND m.role = 'user' AND m.at > r.done_at) AS replied
+    FROM seller.reminders r JOIN seller.clients c ON c.id = r.client WHERE r.status IN ('sent', 'skipped') AND r.done_at IS NOT NULL AND r.${NOT_TEST} ORDER BY r.done_at DESC LIMIT 60`),
+  // Ответил в течение трёх дней — напоминание сработало
+  score: (since) => one(`SELECT count(DISTINCT r.client) AS written, count(DISTINCT r.client) FILTER (WHERE EXISTS(SELECT 1 FROM seller.messages m WHERE m.client = r.client AND m.role = 'user' AND m.at > r.done_at AND m.at < r.done_at + interval '3 days')) AS replied
+    FROM seller.reminders r WHERE r.kind = 'nudge' AND r.status = 'sent' AND r.done_at >= $1 AND r.${NOT_TEST}`, [when(since)]),
+  // nudges: можно ли сейчас писать первыми (день), series: включены ли напоминания по плану. Разовая просьба владельца (step = -1) от плана не зависит.
+  due: (now, nudges = true, series = true) => q(`SELECT * FROM seller.reminders WHERE status = 'waiting' AND due <= $1 AND client NOT LIKE 'demo-%'
+    AND (kind <> 'nudge' OR ($2 AND ($3 OR step < 0))) ORDER BY (kind = 'nudge'), due LIMIT 50`, [when(now), nudges, series]),
+  expire: (before) => q("UPDATE seller.reminders SET status = 'cancelled' WHERE status = 'waiting' AND kind = 'nudge' AND due < $1 AND client NOT LIKE 'demo-%'", [when(before)]),
+  decided: (id) => q("SELECT * FROM seller.reminders WHERE client = $1 AND status IN ('sent', 'skipped') AND done_at IS NOT NULL ORDER BY done_at DESC LIMIT 5", [String(id)]),
   get: (id) => one('SELECT * FROM seller.reminders WHERE id = $1', [id]),
   waiting: (id) => q("SELECT * FROM seller.reminders WHERE client = $1 AND status = 'waiting' ORDER BY due", [String(id)]),
-  update: (id, row) => change('reminders', id, row.due ? { ...row, due: when(row.due) } : row),
+  update: (id, row) => change('reminders', id, { ...row, ...(row.due ? { due: when(row.due) } : {}), ...(row.since ? { since: when(row.since) } : {}), ...(row.status && !row.done_at ? { done_at: new Date() } : row.done_at ? { done_at: when(row.done_at) } : {}) }),
 };
 
 // Всё, что пришло из Telegram, сначала ложится сюда и уходит после обработки: перезапуск и обрыв связи ничего не теряют.
@@ -573,10 +616,11 @@ export const demo = {
   clear: () => q("DELETE FROM seller.clients WHERE id LIKE 'demo-%'"),
   async fill(people) {
     await demo.clear();
-    for (const { messages: talk, lead, question, ...client } of people) {
+    for (const { messages: talk, lead, question, reminders: plans = [], ...client } of people) {
       await insert('clients', { ...client, created_at: when(client.created_at), last_at: when(client.last_at) });
       for (const m of talk) await insert('messages', { client: client.id, ...m, at: when(m.at) });
       if (question) await insert('questions', { client: client.id, ...question, at: when(question.at) });
+      for (const r of plans) await insert('reminders', { client: client.id, ...r, due: when(r.due), since: when(client.last_at), ...(r.done_at ? { done_at: when(r.done_at) } : {}) });
       if (!lead) continue;
       const { events, ...row } = lead;
       const { id } = await insert('leads', { client: client.id, ...row, at: when(row.at), won_at: row.won_at ? when(row.won_at) : null });

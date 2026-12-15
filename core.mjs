@@ -2,7 +2,7 @@
 // Учить бота может только владелец: сообщения клиентов попадают сюда другой дорогой (clientMessage).
 import { clients, feed, leads, messages, proposals, questions, reminders, rules, save, stages, state, t } from './store.mjs';
 import { ALL_KINDS } from './mode.mjs';
-import { askRecruiter, askReminder, askSeller, askTeacher, hear, judge, look, ModelError, money, verdictOf, VOICE_BYTES, VOICE_SECONDS } from './brain.mjs';
+import { askRecruiter, askReminder, askSeller, askTeacher, hear, judge, look, ModelError, money, planText, verdictOf, VOICE_BYTES, VOICE_SECONDS } from './brain.mjs';
 
 // Telegram подключает сюда свою отправку сообщений.
 export const out = { owner: async () => {}, client: async () => {}, ready: () => true };
@@ -29,20 +29,50 @@ async function tellOwner(text, { origin, files = [], ...refs } = {}) {
   if (origin !== 'web') await out.owner(item, files);
 }
 
+const moment = (at) => new Date(at).toLocaleString('ru', { weekday: 'short', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+const KNOWLEDGE = ['add', 'update', 'delete', 'shop'];
 export function describe(changes) {
   const was = (id) => rules.get(id)?.text || '';
   return changes.map((c) => {
     if (c.op === 'add') return `➕ ${ALL_KINDS[c.kind]}: ${c.text}`;
     if (c.op === 'update') return `✏️ Было: ${was(c.id)}\n     Станет: ${c.text}`;
     if (c.op === 'delete') return `🗑 Забыть: ${was(c.id)}`;
+    if (c.op === 'plan') return c.on ? `🔔 Кто замолчал, тем напомню ${planText(c.steps)}. Кому писать, а кому не стоит, решаю по разговору.` : '🔕 Сам первым не пишу: напоминания выключены.';
+    if (c.op === 'write') return `✉️ ${c.group ? t`Написать тем, кто начал и замолчал: ${c.count} чел.` : `Написать: ${c.title}`}, ${c.at === 'now' ? 'сейчас' : moment(c.at)}\n     О чём: ${c.about}`;
+    if (c.op === 'quiet') return `🔕 Больше не писать первым: ${c.title}`;
     return t`🏪 Название магазина: ${c.text}`;
   }).join('\n');
 }
 
-const YES = /^(да|ага|ок|окей|верно|сохрани(ть)?|запомни|\+)[.!\s]*$/i;
+const YES = /^(да|ага|ок|окей|верно|давай|сделай|отправ(ь|ляй)|сохрани(ть)?|запомни|\+)[.!\s]*$/i;
 const NO = /^(нет|отмена|не надо|не сохраняй)[.!\s]*$/i;
 
-async function teach(text, { context, quiet, origin, client } = {}) {
+// Кого владелец имел в виду. Если людей с таким именем несколько, переспрашиваем: чужому человеку писать нельзя.
+// byTool: просьба пришла через Hermes. Имён и переписки он не видит, поэтому отдельным людям через него не пишем.
+async function sortOut(changes, byTool) {
+  const ready = [], notes = [];
+  let personal = false;
+  for (const c of changes) {
+    if (c.op === 'unclear') notes.push(c.text);
+    else if (c.op === 'list') { personal ||= !byTool; notes.push(await soonText(byTool)); }
+    else if (c.group) {
+      const count = (await silentOnes()).length;
+      if (count) ready.push({ ...c, count }); else notes.push('Сейчас нет никого, кто начал разговор и замолчал.');
+    } else if (!['write', 'quiet'].includes(c.op)) ready.push(c);
+    else if (byTool) notes.push('Написать отдельному человеку можно на сайте или в самом боте.');
+    else {
+      personal = true;
+      const found = await clients.find(c.who), [person] = found;
+      if (!found.length) notes.push(`Не нашёл, кто это: «${c.who}». Назовите имя, @ник или последние 4 цифры телефона.`);
+      else if (found.length > 1) notes.push(`Таких несколько: ${found.slice(0, 5).map((p) => `${who(p)} (последнее сообщение ${new Date(p.last_at).toLocaleDateString('ru', { day: 'numeric', month: 'short' })})`).join(', ')}. Кто именно? Назовите @ник или последние 4 цифры телефона.`);
+      else if (c.op === 'write' && person.silent) notes.push(`${who(person)}: этот человек просил ему не писать, поэтому сам не напишу.`);
+      else ready.push({ ...c, client: person.id, title: who(person) });
+    }
+  }
+  return { ready, notes: [...new Set(notes)].join('\n'), personal };
+}
+
+async function teach(text, { context, quiet, origin, client, byTool, said } = {}) {
   const waiting = await proposals.last();
   let answer;
   try {
@@ -51,28 +81,30 @@ async function teach(text, { context, quiet, origin, client } = {}) {
     if (!(err instanceof ModelError)) throw err;
     return tellOwner(`⚠️ ${err.message}`, { origin });
   }
-  if (!answer.changes.length) {
-    return quiet ? undefined : tellOwner(answer.reply || 'Не понял, что запомнить. Скажите по-другому?', { origin });
+  // Владелец исправляет ответ или отвечает одному человеку: меняются только записи.
+  const { ready: changes, notes, personal } = await sortOut(context ? answer.changes.filter((c) => KNOWLEDGE.includes(c.op)) : answer.changes, byTool);
+  if (personal && said) await feed.hide(said.id);
+  if (!changes.length) {
+    return quiet ? undefined : tellOwner(notes || answer.reply || 'Не понял, что запомнить. Скажите по-другому?', { origin, personal });
   }
   if (answer.replaces && waiting) await proposals.remove(waiting.id);
-  const proposal = await proposals.add(answer.changes, answer.next);
-  return propose({ id: proposal, changes: answer.changes }, { origin, client, warning: answer.warning });
+  const proposal = await proposals.add(changes, answer.next);
+  return propose({ id: proposal, changes }, { origin, client, personal, warning: [answer.warning, notes].filter(Boolean).join('\n') });
 }
-const propose = ({ id, changes }, { warning, ...refs }) => tellOwner(`Понял так:\n${describe(changes)}${warning ? `\n\n⚠️ ${warning}` : ''}\n\nЗапомнить?`, { proposal: id, changes, ...refs });
+const propose = ({ id, changes }, { warning, ...refs }) => tellOwner(`Понял так:\n${describe(changes)}${warning ? `\n\n⚠️ ${warning}` : ''}\n\n${changes.every((c) => c.op === 'write') ? 'Отправить?' : changes.every((c) => c.op === 'quiet') ? 'Верно?' : 'Запомнить?'}`, { proposal: id, changes, ...refs });
 
-export function ownerMessage(text, origin) {
+export function ownerMessage(text, origin, byTool = false) {
   return inOrder('owner', async () => {
-    await ownerSaid(text);
-    const waiting = await proposals.last();
+    const said = await ownerSaid(text), waiting = await proposals.last();
     if (waiting && (YES.test(text) || NO.test(text))) {
       // «Да» относится к предложению, только если о нём и шла речь. Иначе это ответ на вопрос помощника.
-      const said = (await feed.recent(40)).filter((m) => m.author === 'bot'), talk = said.filter((m) => m.proposal || !(m.question || m.lead || m.client)).at(-1);
+      const told = (await feed.recent(40)).filter((m) => m.author === 'bot'), talk = told.filter((m) => m.proposal || !(m.question || m.lead || m.client)).at(-1);
       if (talk?.proposal === waiting.id) {
-        if (talk === said.at(-1)) return decideNow(waiting.id, YES.test(text), origin);
-        return propose(waiting, { origin }); // между ними пришло что-то ещё: переспросим, чтобы не сохранить случайно
+        if (talk === told.at(-1)) return decideNow(waiting.id, YES.test(text), origin);
+        return propose(waiting, { origin, personal: waiting.changes.some((c) => c.client) }); // между ними пришло что-то ещё: переспросим, чтобы не сохранить случайно
       }
     }
-    return teach(text, { origin });
+    return teach(text, { origin, byTool, said });
   });
 }
 
@@ -86,10 +118,13 @@ async function decideNow(id, accept, origin) {
     if (c.op === 'add') await rules.add(c.kind, c.text);
     else if (c.op === 'shop') { state.shop = c.text; await save(); }
     else if (c.op === 'delete') await rules.remove(c.id);
+    else if (c.op === 'plan') await setPlan(c);
+    else if (c.op === 'write') await writeLater(c);
+    else if (c.op === 'quiet') await hush(c.client);
     else if (rules.get(c.id)) await rules.update(c.id, c.text);
     else await rules.add('rule', c.text); // запись успели удалить
   }
-  return tellOwner(`✅ Запомнил, уже отвечаю по-новому.\n${said}${proposal.next ? `\n\n${proposal.next}` : ''}`, { origin });
+  return tellOwner(`✅ ${proposal.changes.some((c) => KNOWLEDGE.includes(c.op)) ? 'Запомнил, уже отвечаю по-новому.' : 'Готово.'}\n${said}${proposal.next ? `\n\n${proposal.next}` : ''}`, { origin, personal: proposal.changes.some((c) => c.client) });
 }
 export const decide = (id, accept, origin) => inOrder('owner', () => decideNow(Number(id), accept, origin));
 
@@ -340,12 +375,14 @@ async function plan(client, answer, lead, past, planned) {
     await reminders.add(client.id, 'asked', answer.remind.about || 'вернуться к разговору', answer.remind.at);
     return;
   }
-  // Одно напоминание замолчавшему, не чаще раза в неделю, и не тем, кто уже заказал или просил не писать.
-  const often = client.nudged_at && Date.now() - client.nudged_at < 7 * DAY;
-  if (state.remind && answer.followUp && !answer.remind && !planned.length && !answer.lead && !answer.complete && !active(lead) && !past && !client.silent && !often) {
-    await reminders.add(client.id, 'nudge', answer.followUp, Date.now() + state.remindHours * HOUR);
-  }
+  // Замолчит — напомним по плану. Не тем, кто уже заказал, просил не писать или сам назвал время.
+  const open = state.remind && answer.followUp && !answer.remind && !planned.length && !answer.lead && !answer.complete && !active(lead) && !past && !client.silent;
+  if (!open || await tired(client.id)) return;
+  const first = state.nudges[0].hours * HOUR, since = answer.followUp.at ? answer.followUp.at - first : Date.now(); // сказал «в рейсе до пятницы» — отсчёт с пятницы
+  await reminders.add(client.id, 'nudge', answer.followUp.about, since + first, { since });
 }
+// За неделю одному человеку уходит не больше напоминаний, чем в плане, сколько бы раз он ни отвечал «подумаю».
+const tired = async (id, now = Date.now(), extra = 0) => await reminders.sentSince(id, now - 7 * DAY) + extra >= state.nudges.length;
 
 async function saveLead(client, { name, phone, items, amount }, before) {
   const real = showPhones(client, phone);
@@ -399,30 +436,100 @@ async function askOwner(client, text, problem, files = []) {
 
 // ---------- Напоминания ----------
 
+// План поменяли: тем, кому ещё не написали, считаем время заново.
+export async function setPlan({ on, steps }) {
+  state.remind = on;
+  if (steps?.length) state.nudges = steps;
+  await save();
+  for (const r of on ? await reminders.nudges() : []) {
+    if (r.step < 0) continue;
+    const step = state.nudges[r.step];
+    await (step ? reminders.update(r.id, r.since ? { due: r.since + step.hours * HOUR } : { since: r.due - step.hours * HOUR }) : reminders.cancel(r.client, 'nudge'));
+  }
+}
+const silentOnes = () => clients.unfinished(Date.now() - 30 * DAY, Date.now() - HOUR);
+async function writeLater({ group, client, at, about }) {
+  const due = at === 'now' ? Date.now() : Math.max(at, Date.now());
+  if (!group) return reminders.add(client, 'owner', about, due);
+  for (const person of await silentOnes()) {
+    await reminders.cancel(person.id, 'nudge');
+    await reminders.add(person.id, 'nudge', about, due, { step: -1 }); // один раз, дальше план не продолжаем
+  }
+}
+async function hush(id) {
+  await reminders.cancel(id);
+  await clients.update(id, { silent: true });
+}
+export const cancelReminder = async (id) => { const r = await reminders.get(id); if (r?.status === 'waiting') await reminders.update(r.id, { status: 'cancelled' }); };
+
+// Первым бот пишет только днём: показываем время, когда сообщение уйдёт на самом деле.
+function daylight({ kind, due }) {
+  const at = new Date(Math.max(due, Date.now())), hour = at.getHours();
+  if (kind !== 'nudge' || (hour >= state.dayFrom && hour < state.dayTo)) return due;
+  if (hour >= state.dayTo) at.setDate(at.getDate() + 1);
+  return at.setHours(state.dayFrom, 0, 0, 0);
+}
+const named = (r) => ({ ...r, due: daylight(r), title: who({ ...r, id: r.client }), about: showPhones(r, r.about), why: showPhones(r, r.why) });
+export async function followUps() {
+  const [soon, past, score] = await Promise.all([reminders.soon(), reminders.past(), reminders.score(Date.now() - 30 * DAY)]);
+  const tidy = ({ id, client, title, kind, about, due, step, why, status, done_at, replied }) => ({ id, client, title, kind, about, due, step, why, status, done_at, replied });
+  return { soon: soon.filter((r) => state.remind || r.kind !== 'nudge' || r.step < 0).map((r) => tidy(named(r))), past: past.map((r) => tidy(named(r))), score };
+}
+async function soonText(byTool) {
+  const { soon } = await followUps();
+  if (!soon.length) return state.remind ? 'Пока никому писать не собираюсь.' : 'Напоминания выключены, сам никому не пишу.';
+  if (byTool) return `Собираюсь написать: ${soon.length} чел. Ближайшее — ${moment(soon[0].due)}. Имена видны на сайте, в «Напоминаниях».`;
+  return `Собираюсь написать:\n${soon.slice(0, 15).map((r) => `• ${moment(r.due)} — ${r.title}: ${r.about}`).join('\n')}${soon.length > 15 ? `\nИ ещё ${soon.length - 15}.` : ''}\nПеред отправкой ещё раз посмотрю на разговор: если писать не стоит, не напишу.`;
+}
+
 const reminded = new Map(); // кому и когда напомнили: двое сотрудников могли нажать кнопку разом
-async function remind(reminder) {
-  const client = await clients.get(reminder.client);
+async function remind(reminder, { force = false, now = Date.now() } = {}) {
+  const client = await clients.get(reminder.client), nudge = reminder.kind === 'nudge', series = nudge && reminder.step >= 0;
   const context = { client, ...await about(client.id) };
-  let text = '';
+  const last = series && state.nudges.length > 1 && (reminder.step >= state.nudges.length - 1 || await tired(client.id, now, 1));
+  let result = { decision: 'send', reply: '' };
   try {
-    text = await askReminder(context, reminder);
+    result = await askReminder(context, reminder, { force, last, now });
   } catch (err) {
     if (!(err instanceof ModelError)) throw err;
-    if (reminder.tries < 3) return reminders.update(reminder.id, { tries: reminder.tries + 1, due: Date.now() + 30 * MINUTE });
+    if (reminder.tries < 3) return reminders.update(reminder.id, { tries: reminder.tries + 1, due: now + 30 * MINUTE });
   }
+  if (nudge && !force && (await clients.get(client.id)).paused) return reminders.update(reminder.id, { status: 'cancelled' }); // пока бот думал, разговор взял человек
+  // Человек сам назвал срок: ждём его. Откладываем не больше трёх раз, чтобы не ходить по кругу.
+  if (result.decision === 'later' && reminder.moved < 3) return reminders.update(reminder.id, { due: result.at, since: result.at - (series ? (state.nudges[reminder.step]?.hours || 0) * HOUR : 0), moved: reminder.moved + 1, why: result.why });
+  if (result.decision !== 'send') return reminders.update(reminder.id, { status: 'skipped', why: result.why || 'просил написать позже', done_at: now });
+  let text = result.reply;
   if (!text && reminder.kind === 'asked') text = `Вы просили напомнить: ${reminder.about}`;
-  if (!text) return reminders.update(reminder.id, { status: 'failed' });
-  await reminders.update(reminder.id, { status: 'sent' }); // сначала отметка, чтобы не отправить дважды
+  if (!text && reminder.kind === 'owner') await tellOwner(`⚠️ Не получилось составить сообщение для ${who(client)}: ${reminder.about}. Напишите, пожалуйста, сами.`, { client: client.id });
+  await reminders.update(reminder.id, { status: text ? 'sent' : 'failed', why: result.why || '', done_at: now }); // сначала отметка, чтобы не отправить дважды
+  if (series && !last) await nextStep(reminder, now);
+  if (!text) return undefined;
   reminded.set(client.id, Date.now());
-  if (reminder.kind === 'nudge') await clients.update(client.id, { nudged_at: new Date() });
+  if (nudge) await clients.update(client.id, { nudged_at: new Date() });
+  else await spread(client, context, reminder, now);
   return deliver(client, text);
+}
+// Следующее по плану. Если это ушло с опозданием (ждали утра), то и следующее не идёт сразу за ним.
+async function nextStep({ client, step, about: reason, since, due }, now) {
+  const from = state.nudges[step], next = state.nudges[step + 1];
+  if (!state.remind || !next) return;
+  const start = since || due - (from?.hours || 0) * HOUR, gap = (next.hours - (from?.hours || 0)) * HOUR;
+  await reminders.add(client, 'nudge', reason, Math.max(start + next.hours * HOUR, now + gap / 2), { step: step + 1, since: start });
+}
+// Написали по просьбе: два сообщения в один день не шлём, а если и на это не ответят, один раз вернёмся по плану.
+async function spread(client, { lead, past }, reminder, now) {
+  const [waiting] = (await reminders.waiting(client.id)).filter((r) => r.kind === 'nudge');
+  if (waiting) { if (waiting.due < now + 20 * HOUR) await reminders.update(waiting.id, { due: now + 20 * HOUR }); return; }
+  if (reminder.kind !== 'asked' || !state.remind || client.silent || active(lead) || past || await tired(client.id, now)) return;
+  const step = state.nudges.length - 1;
+  await reminders.add(client.id, 'nudge', reminder.about, now + Math.max(20, state.nudges[step].hours) * HOUR, { step, since: now });
 }
 
 // Кнопка «Напомнить». Что уже отправлено по расписанию, второй раз не уйдёт: выбираем, когда подошла очередь.
 export const remindNow = (id) => inOrder(id, async () => {
   if (!isTest(id) && Date.now() - (reminded.get(id) || 0) < MINUTE) return undefined;
-  const [waiting] = await reminders.waiting(id);
-  return remind(waiting || await reminders.add(id, 'nudge', hiring() ? 'закончить анкету' : 'продолжить разговор и помочь с выбором', Date.now()));
+  const waiting = await reminders.waiting(id), next = waiting.find((r) => r.kind === 'nudge') || waiting[0];
+  return remind(next || await reminders.add(id, 'nudge', hiring() ? 'закончить анкету' : 'продолжить разговор и помочь с выбором', Date.now(), { step: -1 }), { force: true });
 });
 
 // Что осталось после сбоя, перезапуска или защиты от спама: ответить, дослать, дооценить.
@@ -459,6 +566,22 @@ async function catchUp(now) {
   });
 }
 
+async function onTime(id, now) {
+  const reminder = await reminders.get(id), client = reminder && await clients.get(reminder.client), { kind, about: reason } = reminder || {};
+  if (reminder?.status !== 'waiting' || reminder.due > now) return undefined; // уже ушло или его перенесли
+  const cancel = () => reminders.update(reminder.id, { status: 'cancelled' });
+  if (kind === 'owner') {
+    const problem = client.blocked ? t`клиент закрыл чат с ботом` : client.silent ? 'этот человек просил ему не писать' : now - reminder.due > DAY ? 'бот был выключен в назначенное время' : '';
+    if (!problem) return remind(reminder, { now });
+    await cancel();
+    return tellOwner(`⚠️ Не написал: ${who(client)}. Причина: ${problem}.\nПоручение было: ${reason}`, { client: client.id });
+  }
+  if (client.blocked || (kind === 'asked' && now - reminder.due > DAY) || (kind === 'nudge' && (client.paused || client.silent))) return cancel();
+  if (!client.paused) return remind(reminder, { now });
+  await reminders.update(reminder.id, { status: 'sent', done_at: now });
+  return tellOwner(`⏰ ${who(client)} просил напомнить: ${reason}. Разговор ведёте вы.`, { client: client.id });
+}
+
 let sweeping = false;
 export async function sweep(now = Date.now()) {
   if (sweeping) return;
@@ -467,20 +590,9 @@ export async function sweep(now = Date.now()) {
     if (out.ready()) await catchUp(now);
     const hour = new Date(now).getHours();
     const daytime = hour >= state.dayFrom && hour < state.dayTo;
-    for (const due of await reminders.due(now)) {
-      if (due.kind === 'nudge' && !daytime) continue; // ночью первым не пишем
-      await inOrder(due.client, async () => {
-        const reminder = await reminders.get(due.id), client = await clients.get(due.client);
-        if (reminder?.status !== 'waiting' || reminder.due > now) return; // уже ушло или его перенесли
-        const late = now - reminder.due > (reminder.kind === 'asked' ? DAY : 3 * DAY); // компьютер был выключен
-        if (client.blocked || late || (reminder.kind === 'nudge' && (client.paused || client.silent || !state.remind))) {
-          await reminders.update(reminder.id, { status: 'cancelled' });
-        } else if (client.paused) {
-          await reminders.update(reminder.id, { status: 'sent' });
-          await tellOwner(`⏰ ${who(client)} просил напомнить: ${reminder.about}. Разговор ведёте вы.`, { client: client.id });
-        } else await remind(reminder);
-      }).catch((err) => console.error('напоминание:', err.message));
-    }
+    await reminders.expire(now - 3 * DAY); // компьютер был выключен: старое уже не к месту
+    const due = await reminders.due(now, daytime, state.remind); // ночью первым не пишем
+    for (let i = 0; i < due.length; i += 10) await Promise.all(due.slice(i, i + 10).map((r) => inOrder(r.client, () => onTime(r.id, now)).catch((err) => console.error('напоминание:', err.message))));
     if (!daytime) return;
     for (const q of await questions.stale(now - 30 * MINUTE)) {
       await questions.alerted(q.id);
@@ -500,7 +612,7 @@ export async function card(id) {
   return {
     ...client, title: who(client), waiting: (await questions.open(id)).map((q) => ({ id: q.id, text: showPhones(client, q.text) })),
     messages: (await messages.recent(id, 100)).map((m) => ({ ...m, content: showPhones(client, m.content) })),
-    reminders: await reminders.waiting(id),
+    reminders: (await reminders.waiting(id)).filter((r) => state.remind || r.kind !== 'nudge' || r.step < 0).map((r) => ({ ...r, due: daylight(r), about: showPhones(client, r.about), why: showPhones(client, r.why) })), reminded: (await reminders.decided(id)).map((r) => ({ ...r, why: showPhones(client, r.why) })),
     leads: await Promise.all((await leads.of(id)).map(async (l) => ({ ...l, history: await leads.history(l.id) }))),
   };
 }

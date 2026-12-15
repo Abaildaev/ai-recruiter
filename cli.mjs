@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { tagged } from './web/words.mjs';
+import { after, tagged } from './web/words.mjs';
 
 const URL_ = `http://localhost:${process.env.PORT || 8770}`;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -47,7 +47,7 @@ const HELP = `Бот умеет набирать сотрудников (hiring)
   reset НОМЕР                 ссылка для нового пароля
   user-remove НОМЕР           закрыть сотруднику доступ
 
-  remind on|off [часы]        напоминания замолчавшим клиентам
+  remind on 3 24 72|off           напоминать тем, кто замолчал: через 3 часа, сутки и трое суток
   photos on|off               смотреть ли боту присланные фото (они уходят в DeepSeek)
   zone Asia/Bishkek           часовой пояс
   currency "сом"              валюта (если не указать, берётся из цен)
@@ -119,6 +119,7 @@ const FIT = { yes: 'подходит', check: 'нужно уточнить', no:
 const LINK = 'Ссылка одноразовая, действует три дня. Отправьте её только этому человеку:';
 
 const BOTH = 'Ничего не изменилось: данные бота есть и здесь, и в этой базе, объединить их нельзя.';
+const plan = (s) => s.settings.nudges.map((x) => `${after(x.hours)}${x.about ? ` (${x.about})` : ''}`).join(', ');
 const run = {
   help: () => HELP,
   async status() {
@@ -129,7 +130,7 @@ const run = {
       `Владелец в Telegram: ${s.owner || 'не подключён, см. link'}`, `База: ${s.db.kind === 'supabase' ? `Supabase, ${s.db.host}` : 'на этом компьютере'}`,
       `Записей: ${s.rules.length}${s.rules.some((r) => r.demo) ? ' (есть выдуманный пример)' : ''}. ${t`Клиентов: ${s.badges.clients}. Новых заявок: ${s.badges.fresh}`}. Ждут ответа: ${s.badges.waiting}`,
       `Сайт: ${s.site}${s.users.some((u) => u.active) ? '' : ' (входа ещё нет, см. invite)'}. Время: ${s.settings.zone}.${hiring() ? '' : ` Валюта: ${s.currency}`}`,
-      `Напоминания: ${s.settings.remind ? `через ${s.settings.remindHours} ч` : 'выключены'}. DeepSeek потратил ≈ $${s.spent.toFixed(4)}`,
+      `Напоминания: ${s.settings.remind ? plan(s) : 'выключены'}. DeepSeek потратил ≈ $${s.spent.toFixed(4)}`,
     ].join('\n');
   },
   async mode() {
@@ -219,13 +220,13 @@ const run = {
     const s = await request('domain', { domain: text });
     if (!text) return 'Адрес убран. Сайт открывается только с самого сервера.';
     const name = new URL(s.site).hostname;
-    return `Адрес сохранён: ${s.site}\nВ настройках домена запись A для ${name} должна указывать на этот сервер. Затем добавьте в /etc/caddy/Caddyfile:\n\n${name} {\n\treverse_proxy localhost:${process.env.PORT || 8770}\n}\n\nи выполните: sudo systemctl reload caddy`;
+    return `Адрес сохранён: ${s.site}\nЕсли это адрес от хостинга, домен настраивать не нужно. Если домен свой, запись A для ${name} должна указывать на этот сервер. Затем добавьте в /etc/caddy/Caddyfile:\n\n${name} {\n\treverse_proxy localhost:${process.env.PORT || 8770}\n}\n\nи выполните: sudo systemctl reload caddy`;
   },
   async remind() {
     must(['on', 'off'].includes(args[0]), 'Напишите on или off.');
-    const { settings } = await request('state');
-    const s = await request('settings', { remind: args[0] === 'on', remindHours: Number(args[1] || settings.remindHours) });
-    return s.settings.remind ? `Напоминаю через ${s.settings.remindHours} ч после последнего сообщения.` : 'Напоминания выключены.';
+    const hours = args.slice(1).map(Number);
+    const s = await request('plan', { on: args[0] === 'on', ...(hours.length ? { steps: hours.map((h) => ({ hours: h })) } : {}) });
+    return s.settings.remind ? `Если человек замолчал, бот напомнит ${plan(s)}. Писать ли, он каждый раз решает по разговору.` : 'Напоминания выключены.';
   },
   async photos() {
     must(['on', 'off'].includes(args[0]), 'Напишите on или off.');
