@@ -24,7 +24,7 @@ ssh-keygen -t ed25519 -N "" -C ai-seller -f ~/.ssh/ai-seller && cat ~/.ssh/ai-se
 **3. Скачать.** Когда доступ дали:
 
 ```bash
-git clone -c core.sshCommand="ssh -i ~/.ssh/ai-seller -o IdentitiesOnly=yes" git@github.com:Abaildaev/ai-recruiter.git ~/ai-seller
+git clone -c core.sshCommand="ssh -i ~/.ssh/ai-seller -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git@github.com:Abaildaev/ai-recruiter.git ~/ai-seller
 cd ~/ai-seller && npm ci --omit=dev
 ```
 
@@ -40,7 +40,7 @@ hermes config set skills.external_dirs '["~/ai-seller/hermes"]'
 
 ### Как выдать доступ клиенту
 
-Клиент присылает строку `ssh-ed25519 …`. В репозитории откройте Settings → Deploy keys → Add deploy key, вставьте её и назовите именем клиента. Галочку «Allow write access» не ставьте: тогда клиент сможет скачивать и обновлять, но не менять вашу базу. Чтобы закрыть доступ, удалите его ключ там же. Уже скачанное у клиента останется.
+Пока доступа нет, клиент не видит ни репозиторий, ни эту страницу: отправьте ему шаги 1–3 сообщением. Клиент присылает строку `ssh-ed25519 …`. В репозитории откройте Settings → Deploy keys → Add deploy key, вставьте её и назовите именем клиента. Галочку «Allow write access» не ставьте: тогда клиент сможет скачивать и обновлять, но не менять вашу базу. Чтобы закрыть доступ, удалите его ключ там же. Уже скачанное у клиента останется.
 
 Не добавляйте клиента через Collaborators: в личном закрытом репозитории он получит право менять файлы.
 
