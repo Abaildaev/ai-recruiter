@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>ИИ-продавец</title>
+<title>ИИ-рекрутёр</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffcc00'/%3E%3Cpath d='M12.6 5h6.8L26 27H6z' fill='%2315181c'/%3E%3Cpath d='M16 7.5v4M16 14.5v4.5M16 22v5' stroke='%23ffcc00' stroke-width='2.2'/%3E%3C/svg%3E">
 <link rel="preload" href="/onest-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
@@ -33,10 +33,12 @@
 
   <main>
     <p class="error note" id="error" role="alert" hidden></p>
-    <p class="note" id="demoNote" hidden><span>Показаны выдуманные клиенты.</span><button class="small" data-do="clearDemo">Убрать их</button></p>
+    <p class="note" id="demoNote" hidden><span>Деморежим · Все переписки и показатели вымышлены.</span><button class="small" data-do="clearDemo">Выйти из демо</button></p>
 
     <div class="page" data-page="overview" hidden>
       <div class="top"><h1>Обзор</h1><div class="row" id="todo"></div><div class="pick push" id="period" role="group" aria-label="Период"></div></div>
+      <section id="pulse" aria-label="Состояние рекрутёра" hidden></section>
+      <section id="todayTasks" aria-label="Ближайшие действия" hidden></section>
       <section class="card start" id="start" hidden></section>
       <section class="nobody" id="nobody" hidden></section>
       <div id="report">
@@ -45,37 +47,68 @@
         <div class="cols">
           <section class="card wide"><div class="row"><h2 id="chartTitle">Выручка по дням</h2><p class="dim" id="chartNote"></p></div><div class="chart" id="chart"></div>
             <details><summary>Показать таблицей</summary><div class="scroll"><table id="table"></table></div></details></section>
-          <div class="stack"><section class="card" id="missesCard"><h2>Чему чаще всего не подходят</h2><ul class="bars" id="misses"></ul></section>
+          <div class="stack"><section class="card" id="missesCard"><h2>По каким требованиям есть расхождения</h2><ul class="bars" id="misses"></ul></section>
           <section class="card" id="sourcesCard"><h2>Откуда приходят</h2><div class="scroll"><table id="bySource"></table></div></section></div>
         </div>
       </div>
     </div>
 
     <div class="page" data-page="leads" hidden>
-      <div class="top"><h1>Заявки</h1><p class="dim">Выберите этап в карточке или перетащите её.</p></div>
+      <div class="top"><h1>Заявки</h1><p class="dim">Нажмите на имя для перехода в чат. Выберите этап, чтобы перейти к нему.</p><select class="push" id="boardStage" aria-label="Показать этап"></select></div>
       <div class="board" id="board"></div>
     </div>
 
     <div class="page" data-page="clients" hidden>
       <div class="split" id="split">
-        <section class="side-list"><h1>Чаты</h1><input id="search" type="search" placeholder="Имя, телефон или слово" aria-label="Поиск клиентов"><div class="pick" id="filter" role="group" aria-label="Кого показать"></div><div class="people" id="people"></div></section>
+        <section class="side-list"><h1>Чаты</h1><input id="search" type="search" placeholder="Имя, телефон, код или слово" aria-label="Поиск клиентов"><div class="pick" id="filter" role="group" aria-label="Кого показать"></div><div class="people" id="people"></div></section>
         <section class="person" id="person"><p class="dim empty">Выберите клиента.</p></section>
       </div>
     </div>
 
     <div class="page" data-page="teach" hidden>
-      <div class="top"><h1>Обучение</h1><p class="dim">Научите и сразу проверьте, как бот отвечает. Что он уже знает, видно в «Базе знаний».</p></div>
-      <div class="halves">
-        <section class="chat" aria-label="Обучение">
-          <div class="head"><div><h2>Вы учите</h2><p class="dim">Пишите обычными словами: условия, напоминания, кому написать.</p></div>
-            <span class="row push"><button class="small" id="interview">Расспроси меня</button></span></div>
-          <div class="log" id="feed"></div>
+      <div class="top studioTop">
+        <button id="openThreads" class="small" aria-controls="threads" aria-expanded="true" aria-label="История чатов" title="История чатов">История</button>
+        <h1>Обучение</h1>
+        <button id="quickNew" class="small" aria-label="Новый чат" title="Новый чат"></button>
+        <div class="switcher push" role="group" aria-label="Раздел обучения">
+          <button data-view="talk" aria-pressed="true">Чат</button><button data-view="book" aria-pressed="false">Знания</button><button data-view="try" aria-pressed="false">Проверка</button>
+        </div>
+      </div>
+      <div class="halves" id="studio" data-view="talk">
+        <aside id="threads" aria-label="Чаты обучения">
+          <div class="threadTop">
+            <div class="row"><h2>Чаты обучения</h2><button type="button" id="threadClose" class="quiet push" aria-label="Закрыть историю">Закрыть</button></div>
+            <button type="button" id="newThread" class="primary">Новый чат</button>
+            <label class="threadFind"><input type="search" placeholder="Поиск по чатам" aria-label="Поиск по чатам и сообщениям" id="threadSearch" maxlength="120"></label>
+          </div>
+          <div id="threadList" role="list" aria-label="Сохранённые чаты"></div>
+          <button id="toggleArchive" class="quiet" aria-pressed="false">Архив</button>
+        </aside>
+        <section class="chat teacher" aria-label="Обучение">
+          <div class="head"><span class="spark" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M10 2c1.3 7 2.7 8.6 9 10-6.3 1.4-7.7 3-9 10-1.3-7-2.7-8.6-9-10 6.3-1.4 7.7-3 9-10ZM19 0c.6 3.3 1 3.9 4.5 4.5C20 5.1 19.6 5.7 19 9c-.6-3.3-1-3.9-4.5-4.5C18 3.9 18.4 3.3 19 0Z"/></svg></span>
+            <div class="threadHeading"><h2 id="chatTitle">Общий чат</h2><p class="dim" id="memory"></p></div>
+            <button class="small push" id="interview">Расспроси меня</button>
+            <button id="chatDetails" class="quiet" title="Настройки чата" aria-label="Настройки чата"></button>
+          </div>
+          <div class="log" id="feed" role="log" aria-label="История обучения"></div>
+          <div id="answering" role="status" hidden>DeepSeek готовит ответ…</div>
+          <div id="archivedNote" class="mode" hidden>Чат в архиве<button id="restoreThis" type="button" class="small">Восстановить</button></div>
           <div class="mode" id="mode" hidden><span id="modeText"></span><button class="small" id="modeOff">Отмена</button></div>
-          <form class="composer" id="teachForm"><textarea id="lesson" rows="1" placeholder="Запомни: …" aria-label="Что запомнить"></textarea><button class="primary">Отправить</button></form>
+          <div class="mode" id="mediaStatus" role="status" hidden><span id="mediaMessage"></span><button class="small" id="cancelMedia" type="button">Отменить</button></div>
+          <div class="mode" id="sourceNote" hidden>Из вложения · только факты для базы<button class="small" type="button" id="discard">Убрать</button></div>
+          <form class="composer" id="teachForm">
+            <input type="file" id="attachment" accept=".txt,.md,.csv,.docx,.xlsx,.pdf,image/png,image/jpeg,image/webp,audio/*" hidden>
+            <button class="tool" type="button" id="attach" aria-label="Прикрепить файл" title="До 8 МБ · PDF, DOCX, XLSX, TXT, MD, CSV, фото или аудио"></button>
+            <textarea id="lesson" rows="1" placeholder="Добавьте информацию или задайте вопрос" aria-label="Сообщение для обучения"></textarea>
+            <button class="tool" type="button" id="mic" aria-label="Надиктовать сообщение" title="Надиктовать сообщение"></button>
+            <button class="tool primary" type="submit" id="sendLesson" aria-label="Отправить" title="Отправить"></button>
+          </form>
+          <p class="privacy dim">PDF, Word, Excel и текст до 8 МБ · Фото и голос до 2 мин распознаёт DeepSeek.</p>
         </section>
-        <section class="chat" aria-label="Проверка">
-          <div class="head"><div><h2>Вы проверяете</h2><p class="dim">Пишите как клиент. Так бот отвечает людям.</p></div>
-            <span class="row push"><button class="small" id="nudge">А если замолчу?</button><button class="small" data-do="resetTest">Заново</button></span></div>
+        <section id="outline" aria-label="Содержание базы знаний"></section>
+        <section class="chat rehearsal" aria-label="Проверка">
+          <div class="head"><div><h2>Проверка ответов</h2><p class="dim">Тестовый чат без отправки в мессенджеры</p></div>
+            <span class="row push"><button class="small" id="nudge">Если замолчу?</button><button class="small" data-do="resetTest">Заново</button></span></div>
           <div class="log" id="test"></div>
           <form class="composer" id="testForm"><textarea id="client" rows="1" placeholder="Здравствуйте, …" aria-label="Сообщение от клиента"></textarea><button class="primary">Отправить</button></form>
         </section>
@@ -83,7 +116,7 @@
     </div>
 
     <div class="page" data-page="know" hidden>
-      <div class="top"><h1>База знаний</h1><p class="dim">Бот отвечает только по этим записям. Чего здесь нет, он спрашивает у вас.</p><button class="small push" id="demoRules" data-do="removeDemo">Удалить пример</button></div>
+      <div class="top"><h1>База знаний</h1><p class="dim">Здесь хранятся подтверждённые записи. Изменения вручную действуют сразу.</p><button class="small push" id="demoRules" data-do="removeDemo">Удалить пример</button></div>
       <form class="ask"><textarea rows="1" id="knowAsk" aria-label="Что добавить или поменять"></textarea><button class="primary">Отправить</button></form>
       <div class="answer" hidden></div>
       <div class="know">
@@ -95,6 +128,11 @@
     <div class="page" data-page="follow" hidden>
       <div class="top"><h1>Напоминания</h1><p class="dim" id="score"></p><label class="check push"><input type="checkbox" class="switch" id="remindOn"> <span id="remindText"></span></label></div>
       <section class="route" id="plan" aria-label="План напоминаний"></section>
+      <section class="card" id="callbackPanel" hidden aria-labelledby="callbackTitle">
+        <div class="row"><h2 id="callbackTitle">Связаться лично</h2><span id="callbackCount" class="tag"></span><span id="callbackWatch" class="push dim"></span></div>
+        <p class="dim" id="callbackHint"></p>
+        <ul id="callbacks" aria-label="Задачи владельца"></ul>
+      </section>
       <form class="ask"><textarea rows="1" id="followAsk" aria-label="Что поменять в напоминаниях"></textarea><button class="primary">Отправить</button></form>
       <div class="answer" hidden></div>
       <div class="pair">
@@ -118,7 +156,7 @@
           </div>
         </div>
         <div class="step" id="stepBot">
-          <div><h3>Telegram</h3><p class="dim">Здесь боту пишут люди. Учить и проверять его на сайте можно и без Telegram.</p></div>
+          <div><h3>Telegram</h3><p class="dim">Токен бота рекрутёра. Для управления через Hermes создайте отдельного бота.</p></div>
           <div>
             <form class="off" data-action="token"><input name="token" type="password" placeholder="123456789:ABC…" autocomplete="off" aria-label="Токен бота"><button class="primary">Подключить</button></form>
             <p class="dim off">Напишите <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> команду /newbot и вставьте сюда токен, который он пришлёт.</p>
@@ -127,21 +165,130 @@
             <p class="error" id="botError"></p>
           </div>
         </div>
-        <div class="step" id="stepDb">
-          <div><h3>Supabase</h3><p class="dim">База данных в интернете. Без неё всё хранится рядом с программой.</p></div>
+        <div class="step" id="stepBusiness">
+          <div><h3>Рабочий аккаунт</h3><p class="dim">Кандидаты пишут в ваш Telegram. Ответ с телефона сразу ставит ИИ на паузу в этом чате.</p></div>
           <div>
-            <form class="off" data-action="database"><input name="url" type="password" placeholder="postgresql://postgres.…" autocomplete="off" aria-label="Строка подключения"><input name="password" type="password" placeholder="Пароль от базы" autocomplete="off" aria-label="Пароль от базы"><button class="primary">Подключить</button></form>
-            <p class="dim off">В проекте Supabase нажмите Connect, скопируйте строку Session pooler и вставьте её как есть, а пароль от базы впишите отдельно. Всё накопленное перенесётся.</p>
+            <div class="row"><strong id="profileState"></strong><button class="small push" id="verifyProfile" hidden>Проверить права</button></div>
+            <p id="profileHint" class="dim"></p>
+            <p id="profileLabel" hidden></p>
+            <form id="profileForm" hidden>
+              <label for="profilePolicy" class="dim">Ссылка на условия обработки данных, срок хранения и передачу в DeepSeek</label>
+              <input id="profilePolicy" type="url" autocomplete="off" placeholder="https://…" required maxlength="480">
+              <button id="profileApprove" class="primary">Подтвердить аккаунт</button>
+            </form>
+            <div class="row" id="profileActions" hidden><button id="profileForget" class="small">Отвязать от CRM</button></div>
+          </div>
+        </div>
+        <div class="step" id="stepWhatsApp" hidden>
+          <div>
+            <h3>WhatsApp</h3>
+            <p class="dim">Выберите один способ для рабочего номера. Telegram можно оставить подключённым.</p>
+            <p id="waState" aria-live="polite"></p>
+            <p id="waActivity" class="dim"></p>
+          </div>
+          <div>
+            <div class="waMethods" role="group" aria-label="Способ подключения WhatsApp" id="waMethods">
+              <button type="button" id="waCloud" aria-pressed="true">Cloud API</button>
+              <button type="button" id="waWeb" aria-pressed="false">По QR-коду</button>
+            </div>
+            <p class="error" id="waError" role="alert"></p>
+            <div class="waPanel" id="waMeta">
+              <p class="dim" id="waMetaIntro">Официальный способ через Meta. Понадобятся бизнес-номер и публичный HTTPS-адрес CRM.</p>
+              <form id="waCloudForm" class="waForm" autocomplete="off">
+                <label>Phone Number ID<input name="phoneId" inputmode="numeric" placeholder="ID номера в Meta" required maxlength="25"></label>
+                <label>Токен доступа<input name="token" type="password" autocomplete="new-password" placeholder="Access token" required maxlength="4096"></label>
+                <label>Секрет приложения<input name="secret" type="password" autocomplete="new-password" placeholder="App Secret" required maxlength="32"></label>
+                <label>Код проверки webhook<input name="verify" type="password" autocomplete="new-password" placeholder="Придумайте от 16 знаков" required minlength="16" maxlength="128"></label>
+                <button class="primary">Проверить номер</button>
+              </form>
+              <div class="waPanel" id="waWebhook">
+                <p id="waUrlHint" class="dim"></p>
+                <div class="row waAddress"><code id="waCallback"></code><button class="small" type="button" id="waCopy">Скопировать</button></div>
+                <p class="dim" id="waInstructions" hidden>В Meta добавьте этот адрес и тот же код проверки в Webhooks. Подпишитесь на messages. Для ответов с телефона в режиме Coexistence нужна также подписка на smb_message_echoes.</p>
+              </div>
+            </div>
+            <div class="waPanel" id="waDevice" hidden>
+              <p id="waRisk">Неофициальное подключение через WhatsApp Web. WhatsApp может ограничить или заблокировать номер. Для теста используйте отдельный номер.</p>
+              <p class="dim" id="waDeviceHint">На компьютере с CRM нужен Chrome. Сессия связанного устройства сохраняется на этом компьютере.</p>
+              <div id="waScan" hidden>
+                <img id="waQR" width="270" height="270" alt="QR-код для привязки WhatsApp">
+                <p class="dim">На телефоне откройте WhatsApp → Связанные устройства → Привязка устройства. Не пересылайте QR-код.</p>
+              </div>
+              <div class="row"><button class="primary" id="waStart" type="button">Получить QR-код</button></div>
+            </div>
+            <form id="waApprove" class="waForm" hidden>
+              <label>Условия обработки данных<input id="waPolicy" name="policy" type="url" required placeholder="https://…" autocomplete="off" maxlength="480"></label>
+              <label>Кому отвечать<select id="waScope"><option value="test">Только тестовому номеру</option><option value="all">Всем, кто напишет</option></select></label>
+              <label id="waPilotField">Тестовый номер с кодом страны<input id="waPilot" type="tel" placeholder="+996 …" maxlength="25" autocomplete="off"></label>
+              <p class="dim">Укажите, как долго хранится переписка и что передаётся в DeepSeek. До согласия кандидата ИИ не получает его сообщения. CRM отвечает в течение 24 часов с последнего входящего.</p>
+              <button class="primary" id="waConfirm">Подтвердить номер</button>
+            </form>
+            <p class="dim" id="waNext" hidden></p>
+            <div class="row" id="waControls" hidden>
+              <button class="small" id="waRetry" type="button">Проверить связь</button>
+              <button class="small" id="waForget" type="button">Отключить WhatsApp</button>
+            </div>
+          </div>
+        </div>
+        <div class="step" id="stepDb">
+          <div><h3>База данных</h3><p class="dim" id="storageText"></p></div>
+          <div>
+            <form class="off" data-action="database"><input name="url" type="password" placeholder="postgresql://postgres.…" autocomplete="off" aria-label="Строка подключения"><input name="password" type="password" placeholder="Пароль от базы" autocomplete="off" aria-label="Пароль от базы"><button type="button" id="dbCheck">Проверить</button><button type="submit" class="primary">Перенести</button></form><p class="dim" id="dbResult" role="status"></p>
+            <p class="dim off">В проекте Supabase нажмите Connect, скопируйте строку Session pooler и вставьте её как есть, а пароль от базы впишите отдельно. «Проверить» не меняет базу. Перенос копирует оба режима в пустую базу.</p>
             <div id="dbBoth" hidden><p>В этой базе уже есть данные бота, и здесь они тоже есть. Объединить их нельзя.</p><p class="row"><button class="small primary" id="dbTheirs">Перейти на данные из Supabase</button><button class="small" id="dbStay">Оставить как есть</button></p><p class="dim">Здешние данные сохранятся в папке программы, но на сайте их не будет. Чтобы взять в Supabase здешние, подключите новый пустой проект.</p></div>
             <p class="on row"><span class="ok" id="dbName"></span><button class="small push" data-do="forgetDatabase">Вернуть базу сюда</button></p>
           </div>
         </div>
       </section>
 
-      <h2 class="large">Работа бота</h2>
-      <section class="card steps">
+      <h2 class="large">Управление и контроль</h2>
+      <section class="card steps" id="service">
+        <div class="step" id="autoControl">
+          <div><h3>Автоответы</h3><p class="dim">Общая пауза останавливает ответы и напоминания во всех чатах. Ручные диалоги остаются у вас.</p></div>
+          <div><div class="row"><strong id="autoState"></strong><button id="toggleAuto" class="small push"></button></div>
+            <p class="dim">Отдельный диалог можно забрать в разделе «Чаты» или через Hermes по коду чата.</p></div>
+        </div>
+        <div class="step" id="stepHermesAccess">
+          <div><h3>Доступ Hermes</h3><p class="dim">Из личного чата можно управлять CRM и обучать рекрутёра и продавца. Сводки не содержат переписку.</p></div>
+          <div>
+            <label class="check"><input type="checkbox" id="hermesReview" class="switch"> Разрешить разбор чатов и заявок</label>
+            <p class="dim">По запросу Hermes получит имена, текст выбранного диалога и данные анкеты или заказа. Эти сведения могут попасть к поставщику модели Hermes. Доступ действует в обоих режимах.</p>
+            <p class="dim" id="hermesReviewState" role="status"></p>
+          </div>
+        </div>
+        <div class="step" id="stepHermes">
+          <div><h3>Сводка в Hermes</h3><p class="dim">Итоги за вчера приходят в личный чат владельца. Проверка запускается каждые 5 минут после настройки Hermes.</p></div>
+          <div>
+            <form id="dailyForm">
+              <label class="check"><input id="dailyOn" class="switch" type="checkbox"> Ежедневно</label>
+              <input type="time" id="dailyAt" aria-label="Время отчёта" required>
+              <button id="dailySave" class="small">Сохранить</button>
+            </form>
+            <p id="dailyHint" class="dim" role="status"></p>
+            <p id="watchState" class="dim"></p>
+          </div>
+        </div>
         <div class="step">
-          <div><h3>Чем занимается бот</h3><p class="dim">Ваши записи и клиенты останутся. Поменяются вопросы бота, названия этапов и отчёт.</p></div>
+          <div><h3>Проверки и отчёты</h3><p class="dim">Доступность сервисов, ошибки и анализ ответов без имён и цитат.</p></div>
+          <div>
+            <div class="row">
+              <button id="serviceHealth" class="small">Проверить сервис</button>
+              <button id="serviceQuality" class="small">Качество ответов</button>
+              <button id="serviceReport" class="small">Итоги за сегодня</button>
+              <button id="serviceExamples" class="small">Тест с DeepSeek</button>
+            </div>
+            <div id="serviceResult" role="status" hidden></div>
+          </div>
+        </div>
+      </section>
+
+      <h2 class="large">Работа рекрутёра</h2>
+      <section class="card steps">
+        <div class="step" id="passengerRole"><div><h3>Пассажирские перевозки</h3><p class="dim">Работа в Европе. Транспорт и маршруты можно уточнить в чате обучения.</p></div>
+          <div><b>Русский и украинский</b><p class="dim">Рекрутёр определяет язык по сообщениям водителя. Для смены языка достаточно попросить об этом в чате.</p></div>
+        </div>
+        <div class="step" id="legacyModes" hidden>
+          <div><h3>Чем занимается бот</h3><p class="dim">В каждом режиме свои чаты, знания, этапы и статистика. Подключения общие. Переключение меняет режим работающего бота.</p></div>
           <div><div class="pick" id="modes" role="group" aria-label="Режим"></div></div>
         </div>
         <div class="step">
@@ -165,7 +312,7 @@
           </div>
         </div>
         <div class="step">
-          <div><h3>Ссылки для объявлений</h3><p class="dim">Бот не может написать человеку первым, таковы правила Telegram. Поэтому дайте каждому объявлению свою ссылку: человек нажмёт «Старт», а в отчёте будет видно, откуда он пришёл.</p></div>
+          <div><h3>Ссылки для объявлений</h3><p class="dim" id="adHint">Бот не может написать человеку первым, таковы правила Telegram. Поэтому дайте каждому объявлению свою ссылку: человек нажмёт «Старт», а в отчёте будет видно, откуда он пришёл.</p></div>
           <div>
             <ul class="list" id="sources"></ul>
             <form data-action="sourceAdd"><input name="name" placeholder="Например, группа водителей" aria-label="Где объявление" maxlength="40" required><button>Добавить</button></form>
@@ -194,6 +341,35 @@
     </div>
   </main>
 </div>
+<dialog id="threadDrawer" aria-label="История чатов"></dialog>
+<dialog id="threadEditor" aria-labelledby="editTitle">
+  <form id="threadForm">
+    <h2 class="large" id="editTitle">Настройки чата</h2>
+    <label>Название чата<input type="text" name="title" id="threadName" maxlength="90" required autocomplete="off"></label>
+    <div class="row threadActions"><button id="pinThread" type="button" class="small"></button><button id="archiveThread" type="button" class="small"></button></div>
+    <p id="threadHelp" class="dim"></p>
+    <div class="row"><button id="threadCancel" type="button" class="push">Отмена</button><button class="primary">Сохранить</button></div>
+    <p class="error" role="alert" id="threadError"></p>
+  </form>
+</dialog>
+<dialog id="review" aria-labelledby="reviewTitle">
+  <form id="reviewForm">
+    <h2 class="large" id="reviewTitle">Проверка записей</h2>
+    <p class="dim">Отметьте нужные пункты и поправьте формулировки. Остальные пункты не сохранятся.</p>
+    <div id="reviewRows"></div>
+    <div class="row"><button type="button" id="reviewCancel" class="push">Отмена</button><button class="primary" id="reviewSave">Сохранить</button></div>
+    <p class="error" role="alert" id="reviewError"></p>
+  </form>
+</dialog>
+<dialog id="preview" aria-labelledby="previewTitle">
+  <form id="previewForm">
+    <h2 class="large" id="previewTitle">Проверьте текст</h2>
+    <p class="dim" id="fileName"></p>
+    <textarea rows="10" id="materialText" aria-label="Распознанный текст"></textarea>
+    <div class="row"><span class="dim" id="chars"></span><button type="button" id="cancelPreview" class="push">Отмена</button><button class="primary" id="useMaterial">Вставить в чат</button></div>
+    <p class="dim">Уберите личные данные и проверьте цифры. Отправить текст можно будет из чата.</p>
+  </form>
+</dialog>
 <div class="tip" id="tip" hidden></div>
 <script type="module" src="/app.js"></script>
 </body>

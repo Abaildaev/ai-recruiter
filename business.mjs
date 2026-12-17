@@ -1,0 +1,165 @@
+import { unsafeOffer, holdReason } from './dialogue.mjs';
+// Привязывается ровно один рабочий профиль. Telegram и CRM проверяют право
+// ответа независимо. Неизвестному подключению никогда не выдаём доступ автоматически.
+import { createHash, randomBytes } from 'node:crypto';
+import { DbError, rules, save, secrets, state } from './store.mjs';
+
+const DAY = 86_400_000;
+const fingerprint = value => createHash('sha256').update(value).digest('hex').slice(0,24);
+export const workId = (account, peer) => 'biz-' + fingerprint(`${account}/${peer}`);
+export const waId = (account, peer) => 'wa-' + fingerprint(`${account}/${peer}`);
+export const isWhatsApp = id => String(id).startsWith('wa-');
+export const isWork = id => String(id).startsWith('biz-') || isWhatsApp(id);
+// После рестарта, смены базы или номера сохранённой настройки недостаточно.
+export const waLive = { id:'', status:'off', error:'', lastFailure:0, lastIn:0, lastSent:0, qr:0 };
+export const waOnline = () => !!state.whatsapp && waLive.id===state.whatsapp.id && waLive.status==='ready';
+export function waState() {
+  const w=state.whatsapp;
+  if (!w) return {status:'off',active:false};
+  const live=waLive.id===w.id, online=waOnline();
+  const status=!online ? (live ? waLive.status : 'offline') :
+    w.mode==='cloud' && !w.hooked ? 'webhook' : !w.confirmed ? 'pending' :
+    !state.automation || state.mode!=='hiring' ? 'paused' : 'active';
+  return {mode:w.mode,status,online,active:status==='active',confirmed:w.confirmed,
+    error:live ? waLive.error : '', lastIn:live ? waLive.lastIn : 0, lastSent:live ? waLive.lastSent : 0,
+    lastFailure:live ? waLive.lastFailure : 0, pilot:!!w.pilot, suffix:w.account?.slice(-4)};
+}
+export const canReplyUntil = person => Number(person.business?.lastIn || 0) + DAY;
+const positive = n => Number.isSafeInteger(n) && n > 0;
+
+// После запуска не доверяем сохранённой копии прав до проверки у Telegram.
+let verified = null;
+export function invalidateBusiness() { verified = null; }
+export function binding(botId, event, seq = null) {
+  if (!positive(botId) || !positive(event?.user?.id) || typeof event.id !== 'string' || !event.id) return false;
+  const prev = state.business, account = event.user.id;
+  if (prev && (prev.account !== account || prev.botId !== botId)) return false;
+  if (seq !== null && prev?.seq >= seq && Date.now()-(prev.lastEvent || prev.updated) < 7*DAY) return false;
+  const rights = event.is_enabled === true && event.rights?.can_reply === true;
+  const same = prev?.id === event.id;
+  const confirmed = !!(same && rights && prev?.confirmed);
+  const fresh = {
+    id:event.id, botId, account, username:event.user.username || '',
+    connected:event.is_enabled === true, rights, confirmed,
+    policy:prev?.policy || '', code:same ? prev.code : randomBytes(5).toString('hex').toUpperCase(),
+    started: confirmed ? prev.started : 0, seq:seq ?? prev?.seq ?? -1, updated:Date.now(),
+    lastEvent:seq===null ? prev?.lastEvent || prev?.updated || 0 : Date.now(),
+  };
+  state.business = fresh;
+  verified = fresh.id;
+  return true;
+}
+
+export function businessState() {
+  const b = state.business;
+  if (!b) return { status:'missing', active:false };
+  const status = !b.connected ? 'disconnected' : !b.rights ? 'restricted' : verified !== b.id ? 'unverified'
+    : !b.confirmed ? 'pending' : state.mode !== 'hiring' ? 'otherMode' : !state.automation ? 'paused' : 'active';
+  return { status, active: status==='active', code:b.code, username:b.username, suffix:String(b.account).slice(-4),
+    policy:b.policy, confirmed:b.confirmed, connected:b.connected, rights:b.rights };
+}
+
+export function checkedPolicy(policy) {
+  if (state.mode!=='hiring') throw new DbError('Выберите режим набора сотрудников.');
+  if (!secrets.deepseek || !rules.all().some(r=>r.kind==='vacancy' && !r.demo)) {
+    throw new DbError('Подключите DeepSeek и добавьте подтверждённую вакансию.');
+  }
+  if (unsafeOffer(rules.all())) throw new DbError(holdReason);
+  let url;
+  try { url=new URL(String(policy)); } catch {}
+  if (!url || url.protocol!=='https:' || url.username || url.password || url.href.length>480) {
+    throw new DbError('Укажите ссылку HTTPS на условия обработки данных, включая срок хранения и передачу в DeepSeek.');
+  }
+  return url.href;
+}
+export async function configureBusiness({action,code,policy}) {
+  const b=state.business;
+  if (!b || !code || code !== b.code) throw new DbError('Подключение изменилось. Сверьте рабочий аккаунт ещё раз.');
+  if (action === 'forget') {
+    state.business = null;
+    invalidateBusiness();
+  } else if (action === 'approve') {
+    if (state.mode !== 'hiring') throw new DbError('Выберите режим набора сотрудников.');
+    if (!b.rights || verified !== b.id) throw new DbError('В Telegram нужно разрешить ответы от рабочего аккаунта.');
+    state.business = { ...b, policy:checkedPolicy(policy), confirmed:true, started:Math.floor(Date.now()/1000) };
+  } else throw new DbError('Неизвестное действие с рабочим аккаунтом.');
+  state.automationEpoch++;
+  await save();
+}
+
+export function needsVerification(connection) {
+  if (connection && connection===state.whatsapp?.id) return !waOnline() && state.mode==='hiring';
+  const b=state.business;
+  return Boolean(b?.confirmed && connection===b.id && verified!==b.id && state.mode==='hiring');
+}
+export function connected(id) {
+  if (id && id===state.whatsapp?.id) return waOnline() && state.whatsapp.confirmed && state.mode==='hiring';
+  const b=state.business;
+  return !!(b && b.id===id && b.id===verified && b.connected && b.confirmed && b.rights && state.mode==='hiring');
+}
+export const authorized = person => {
+  const profile=isWhatsApp(person?.id) ? state.whatsapp : state.business;
+  return Boolean(profile && person?.business?.consent &&
+    person.business.connection===profile.id && person.business.policy===profile.policy);
+};
+export function routeProblem(person, { manual=false, prompt=false, now=Date.now() }={}) {
+  if (!person) return 'Диалог недоступен.';
+  if (!manual && (!state.automation || person.paused)) return 'Автоответы приостановлены.';
+  if (!isWork(person.id)) return '';
+  const b=person.business, wa=isWhatsApp(person.id);
+  const profile=wa ? state.whatsapp : state.business;
+  if (!b || !profile || profile.id!==b.connection || !connected(b.connection) || profile.account!==b.account ||
+      person.id!==(wa ? waId : workId)(b.account,b.peer) || (wa && profile.pilot && profile.pilot!==b.peer)) {
+    return 'Рабочий аккаунт отключён или нет права отвечать.';
+  }
+  if (now >= canReplyUntil(person)) return wa ? 'Прошло 24 часа. Дождитесь нового сообщения в WhatsApp.' : 'Прошло 24 часа. Ответьте вручную в Telegram.';
+  if (b.revoked || b.request==='stop') return 'Согласие отозвано. Дождитесь нового согласия кандидата.';
+  if (!manual && !prompt && !authorized(person)) return 'Нет согласия на обработку данных через ИИ.';
+  return '';
+}
+
+// Публичная ссылка открывает именно профиль. Метка остаётся в редактируемом
+// тексте сообщения. Если кандидат её убрал, источник не угадываем.
+export function advertLink(code,botName,lang="ru",wa=false) {
+  if (wa && (state.mode!=='hiring' || !waState().active || state.whatsapp.pilot)) return '';
+  if (state.mode!=='hiring') return botName?`https://t.me/${botName}?start=${code}`:'';
+  const b=businessState();
+  if ((!wa && (!b.active || !/^[a-z0-9_]{4,32}$/i.test(b.username||''))) || !/^s_[a-f0-9]{10}$/i.test(code) ||
+    unsafeOffer(rules.all()) || !secrets.deepseek || !rules.all().some(r=>r.kind==='vacancy'&&!r.demo)) return '';
+  const msg=lang==='uk'?`Вітаю! Цікавить робота водієм на пасажирських рейсах. [${code}]`:`Здравствуйте! Интересует работа водителем на пассажирских рейсах. [${code}]`;
+  const base=wa ? 'https://wa.me/'+state.whatsapp.account : 'https://t.me/'+b.username;
+  return `${base}?text=${encodeURIComponent(msg)}`;
+}
+export function advertSource(text) {
+  const code=String(text||'').match(/\[(s_[a-f0-9]{10})\]\s*$/u)?.[1];
+  return code && state.sources.find(x=>x.code===code)?.code;
+}
+export function consentPrompt(lang='ru', policy=state.business.policy) {
+  if (lang==='uk') return `Вітаю! Я ШІ-помічник із найму. Щоб обговорити вакансію та заповнити анкету, ми збережемо листування в CRM і передамо текст, голосові повідомлення та фото в DeepSeek для обробки. Умови та строк зберігання — ${policy}
+
+Якщо розмова перерветься, я можу нагадати про вакансію. Щоб вимкнути нагадування, напишіть «Не нагадуйте». Для згоди напишіть «Згоден» або «Згодна», для розмови з людиною — «Менеджер». Відкликати дозвіл можна словами «Відкликаю згоду».`;
+  return `Здравствуйте! Я ИИ-помощник по найму. Чтобы обсудить вакансию и заполнить анкету, мы сохраним переписку в CRM и передадим текст, голосовые и фото в DeepSeek для обработки. Условия и срок хранения — ${policy}
+
+Если разговор прервётся, я могу напомнить о вакансии. Чтобы отключить напоминания, напишите «Не напоминайте». Если вы согласны, напишите «Согласен» или «Согласна». Чтобы поговорить с сотрудником, напишите «Менеджер». Отозвать разрешение можно фразой «Отзываю согласие».`;
+}
+
+// Командой может быть отдельная фраза в длинном сообщении. Не принимаем
+// упоминание команды в цитате или вопрос «как отозвать согласие» за сам отзыв.
+const instructions = text => String(text || '').toLowerCase().split(/[.!?;\n]+|,\s+|\s+(?:и|та|і)\s+(?=удали|видал)/u)
+  .map(s => s.trim().replace(/\s+/gu,' ').replace(/^(?:пожалуйста|будь ласка|прошу)[, ]+/u,''));
+export const erasureRequested = text => instructions(text).some(s =>
+  /^(?:удалите|удали|удалить|видаліть|видали|видалити) (?:все |усі |всі )?(?:мои |мої )?(?:персональные |персональні )?(?:данные|дані)(?=$|[ ,])/u.test(s));
+
+export function choice(text, consented) {
+  const x=String(text || '').toLowerCase().trim().replace(/[.!? ]+$/g,'').replace(/\s+/g,' ');
+  if (erasureRequested(text) || instructions(text).some(s =>
+    /^(?:(?:я )?(?:отзываю (?:сво[её] )?согласие|відкликаю (?:свою )?згоду)|\/?стоп|\/stop|не передавайте (?:мои данные|мої дані))(?=$|[ ,:—-])/u.test(s))) return 'stop';
+  if (/^(?:відкликаю згоду|відкликати згоду|не згод(?:ен|на)|не даю згоди|не дозволяю|не передавайте мої дані|не хочу спілкуватися з ботом|не турбуйте(?: мене)?|(?:більше )?(?:мені )?не пишіть(?: мені)?(?: більше)?|отзываю согласие|отозвать согласие|не согласен|не согласна|не разрешаю|стоп|стоп рассылка|не передавайте мои данные|не хочу общаться с ботом|\/stop|(?:больше )?не (?:пиши(?:те)?(?: мне)?|беспокойте(?: меня)?|связывайтесь со мной)(?: больше)?)$/u.test(x) ||
+      (!consented && /^(?:ні|відмовляюся|нет|отказываюсь)$/u.test(x))) return 'stop';
+  // Вопрос о процедуре или цитату должен уточнить сотрудник.
+  if (/(?:отозвать|отзываю) (?:сво[её] )?согласие|(?:відкликати|відкликаю) (?:свою )?згоду/u.test(x)) return 'human';
+  if (/^(?:\/human|оператор|менеджер|людина|співробітник|жива людина|человек|сотрудник|живой человек|живой рекрут[её]р)$/u.test(x) ||
+      /(?:хочу|можна|покличте|з’єднайте|з'єднайте|потрібен|дайте|можно|позови|передай|передайте|соедини|переключи|нужен|пригласи|дайте).{0,42}(?:людин|співробітник|человек|менеджер|оператор|жив(?:ого|ым) рекрут[её]р|сотрудни[кц])/u.test(x)) return 'human';
+  if (!consented && /^(?:згоден|згодна|погоджуюсь|погоджуюся|даю згоду|так,?\s+згод(?:ен|на)|согласен|согласна|да,?\s+соглас(?:ен|на)|разрешаю)$/u.test(x)) return 'allow';
+  return 'message';
+}

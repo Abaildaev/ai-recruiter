@@ -1,10 +1,13 @@
 // Связь с Telegram. Владелец учит бота и ведёт клиентов, все остальные для бота — клиенты.
-import { clients, inbox, leads, keepOut, messages, newLinkCode, questions, rules, save, secrets, stages, state, t, tgRefs } from './store.mjs';
+import { createQueue } from './incoming.mjs';
+import { forgetWaiting } from './business-inbox.mjs';
+import { binding, businessState, choice, invalidateBusiness, isWork, isWhatsApp, routeProblem, workId } from './business.mjs';
+import { language } from './dialogue.mjs';
+import { DbError, clients, inbox, leads, keepOut, messages, newLinkCode, questions, rules, save, secrets, stages, state, t, tgRefs } from './store.mjs';
 import { copyOut, hear, money, VOICE_BYTES, VOICE_SECONDS } from './brain.mjs';
 import * as core from './core.mjs';
 
 const BASE = (process.env.TELEGRAM_BASE_URL || 'https://api.telegram.org').replace(/\/+$/, '');
-const WAIT = Number(process.env.CLIENT_WAIT_MS ?? 2000); // клиент часто пишет несколькими сообщениями подряд
 const TEACH = '🎓 Учить', TEST = '🧪 Проверить', KNOW = '📋 Что я знаю', BACK = '🤖 Вернуть бота';
 const LEADS = ['🛒 Заявки', '🗂 Анкеты'], leadsButton = () => LEADS[hiring() ? 1 : 0]; // старая клавиатура тоже должна работать
 const hiring = () => state.mode === 'hiring';
@@ -12,17 +15,18 @@ const keyboard = () => ({ keyboard: [[{ text: TEACH }, { text: TEST }], [{ text:
 const TALKING = { keyboard: [[{ text: BACK }]], resize_keyboard: true };
 const help = () => t`Вы подключены как владелец. Учить меня можете только вы.
 
-${TEACH}: пишите обычными словами. Например: ${hiring() ? '«Нужен водитель фуры, доход 130 000 сом», «Ремонт машины за наш счёт» или «Берём со стажем от 3 лет». Можно прислать описание вакансии целиком.' : '«Доставка бесплатная от $100» или «Часы подорожали до $95». Можно прислать прайс целиком.'} Я покажу, что понял, и запомню после вашего «да». Можно голосовым или фото. Не знаете, с чего начать, — напишите «расспроси меня», и я сам задам вопросы.
+${TEACH}: пишите обычными словами. Например: ${hiring() ? '«Расспроси меня про пассажирские рейсы и составь черновик вакансии». Можно прислать описание вакансии целиком.' : '«Доставка бесплатная от $100» или «Часы подорожали до $95». Можно прислать прайс целиком.'} Я покажу, что понял, и запомню после вашего «да». Можно голосовым или фото. Не знаете, с чего начать, — напишите «расспроси меня», и я сам задам вопросы.
 
 ${TEST}: пишите мне как клиент. Если ответ плохой, нажмите «Исправить» и объясните, как надо.
 
-Напоминания: тем, кто замолчал, я пишу сам и каждый раз решаю, стоит ли. Скажите «дожимай три раза: через 3 часа, сутки и трое суток», «по воскресеньям не пиши», «напиши ${hiring() ? 'Мирбеку' : 'Анне'} завтра в 10» или спросите «кому напишешь?».
+${hiring() ? 'Если кандидат замолчал, я проверю, уместно ли напомнить о вакансии. Стандартный план — через 2, 8 и 20 часов. О личной связи через 2 и 7 дней сообщает Hermes при включённом расписании.' : 'Если покупатель замолчал, я проверю, уместно ли напомнить о заказе.'} Спросите «Кому напишешь?» или задайте свой план.
 
 ${leadsButton()}: открытые заявки. Если хотите сами поговорить с клиентом, нажмите «Отвечу сам».
 
 Если клиент спросит то, чего я не знаю, я пришлю вопрос сюда.`;
 
-export const bot = { username: '', status: 'off', error: '' };
+export const bot = { username: '', status: 'off', error: '', id:0, secretary:false, lastPoll:0, lastFailure:0, lastSent:0 };
+export const hasPending = () => pending.size>0 || working.size>0;
 let generation = 0;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -36,7 +40,7 @@ async function call(method, params = {}, timeout = 20000, token = secrets.telegr
     });
     data = await res.json();
   } catch { throw Object.assign(new Error('Нет связи с Telegram.'), { code: 0 }); } // адрес содержит токен, в журнал его не пишем
-  if (!data.ok) throw Object.assign(new Error(data.description || 'Ошибка Telegram'), { code: data.error_code, wait: data.parameters?.retry_after });
+  if (!data.ok) throw Object.assign(new Error(`Telegram не принял запрос (${Number(data.error_code)||0}).`), { code: data.error_code, wait: data.parameters?.retry_after });
   return data.result;
 }
 
@@ -78,8 +82,9 @@ function mediaOf(message) {
 const SEND = { voice: ['sendVoice', 'voice'], file: ['sendDocument', 'document'], video: ['sendVideo', 'video'], round: ['sendVideoNote', 'video_note'], audio: ['sendAudio', 'audio'], gif: ['sendAnimation', 'animation'] };
 const readable = (media) => ['voice', 'photo'].includes(media.kind);
 // Карточка контакта — это телефон, стикер — чаще всего «👍».
-function textOf({ text, caption, contact, sticker, location, poll, from }) {
-  if (location || poll) return `📎 ${location ? 'геопозиция' : 'опрос'}`;
+function textOf({ text, caption, contact, sticker, location, venue, poll, from }) {
+  if (location) return `📎 геопозиция${venue ? ` (${[venue.title, venue.address].filter(Boolean).join(', ')})` : ''}: https://maps.google.com/?q=${location.latitude.toFixed(5)},${location.longitude.toFixed(5)}`; // точку пересылаем ссылкой на карту
+  if (poll) return '📎 опрос';
   if (!contact) return (text ?? caption ?? sticker?.emoji ?? '').trim();
   const phone = `+${String(contact.phone_number).replace(/\D/g, '')}`;
   return contact.user_id === from.id ? `Мой телефон: ${phone}` : `Контакт: ${[contact.first_name, contact.last_name].filter(Boolean).join(' ')} ${phone}`;
@@ -91,12 +96,12 @@ export async function download(id) {
   return Buffer.from(await res.arrayBuffer());
 }
 // Пересылаем по номеру файла: он уже лежит в Telegram.
-async function sendFile(chat, { kind, id }, caption) {
+async function sendFile(chat, { kind, id }, caption, post=firmly) {
   const words = caption && !['voice', 'round'].includes(kind) ? { caption: caption.slice(0, 1000) } : {};
-  if (SEND[kind]) return firmly(SEND[kind][0], { chat_id: chat, [SEND[kind][1]]: id, ...words });
-  return firmly('sendPhoto', { chat_id: chat, photo: id, ...words }).catch((err) => {
+  if (SEND[kind]) return post(SEND[kind][0], { chat_id: chat, [SEND[kind][1]]: id, ...words });
+  return post('sendPhoto', { chat_id: chat, photo: id, ...words }).catch((err) => {
     if (err.code !== 400) throw err;
-    return firmly('sendDocument', { chat_id: chat, document: id, ...words }); // фото, присланное файлом
+    return post('sendDocument', { chat_id: chat, document: id, ...words }); // фото, присланное файлом
   });
 }
 
@@ -110,25 +115,61 @@ function markupFor(item) {
     const next = stages.all().filter((s) => s.id !== 'new').map((s) => [s.name, `lead:${item.lead}:${s.id}`]);
     return buttons(...Array.from({ length: Math.ceil(next.length / 3) }, (_, i) => next.slice(i * 3, i * 3 + 3)), [take]);
   }
+  if (item.take) return buttons([take]);
   if (item.client) return buttons([[BACK, `free:${item.client}`]]);
   return undefined;
 }
 
 core.out.owner = async (item, files = []) => {
-  if (!state.owner || bot.status !== 'on') return;
+  if (!state.owner || bot.status !== 'on') return false;
   try {
-    const sent = await send(state.owner.id, item.text, markupFor(item));
+    // Содержимое чатов и вложения WhatsApp не дублируем в Telegram.
+    const wa=isWhatsApp(item.client);
+    const text=wa ? 'WhatsApp · '+(await clients.get(item.client))?.ref+' · Откройте чат в CRM.' : item.text;
+    const sent = await send(state.owner.id, text, markupFor(item));
     // Ответ на предложение — это разговор с ботом, а не сообщение человеку, о котором шла речь.
     if ((item.question || item.client) && !item.proposal) await tgRefs.add(sent.message_id, item);
-    for (const file of files) {
+    for (const file of wa ? [] : files) {
       const copy = await sendFile(state.owner.id, file);
       await tgRefs.add(copy.message_id, item); // ответить можно и на само фото
     }
-  } catch (err) { console.error('telegram, владелец:', err.message); }
+    return true;
+  } catch (err) { console.error('telegram, владелец:', err.message); return false; }
 };
 
+// Сообщение бизнеса никогда не отправляем как обычное личное сообщение бота.
+// Сетевой тайм-аут неоднозначен. При нём не повторяем отправку вслепую.
+async function businessSend(person,text,files=[],manual=false,prompt=false) {
+  const ids=[];
+  async function post(method,params) {
+    const latest=await clients.get(person.id);
+    const issue=routeProblem(latest,{manual,prompt});
+    if (issue || (!manual && (person.handoff!==latest.handoff || person.business?.consent!==latest.business.consent ||
+        (person.automationEpoch!=null && person.automationEpoch!==state.automationEpoch)))) {
+      throw new DbError(issue || 'Управление диалогом изменилось.');
+    }
+    const b=latest.business;
+    if (b.connection!==person.business?.connection || bot.id!==state.business?.botId || bot.status!=='on') throw new DbError('Подключение рабочего аккаунта изменилось.');
+    const sent=await call(method,{...params,chat_id:b.peer,business_connection_id:b.connection});
+    if (sent?.message_id) ids.push(sent.message_id);
+    bot.lastSent=Date.now();
+    return sent;
+  }
+  try {
+    if (files.length) {
+      for (const f of files) await sendFile(person.business.peer,f,text,post);
+    } else {
+      for (const part of text.match(/[\s\S]{1,4000}/gu) || []) await post('sendMessage',{text:part,link_preview_options:{is_disabled:true}});
+    }
+    return {businessIds:ids};
+  } catch(err) {
+    if (!(err instanceof DbError)) bot.lastFailure=Date.now();
+    throw err;
+  }
+}
 core.out.ready = () => bot.status === 'on';
 core.out.client = async (client, message) => {
+  if (isWhatsApp(client.id)) throw new DbError('Выбран другой канал связи.');
   if (client.id === 'test-web' || client.id.startsWith('demo-')) return; // проверка и выдуманные клиенты
   if (client.id === 'test-tg') {
     if (!state.owner) return;
@@ -136,67 +177,48 @@ core.out.client = async (client, message) => {
     return;
   }
   if (bot.status !== 'on') throw Object.assign(new Error('Бот Telegram не подключён.'), { code: 'off' });
+  if (isWork(client.id)) return businessSend(client,message.content,message.files,message.owner);
   if (message.files?.length) {
     for (const file of message.files) await sendFile(client.id, file, file.kind === 'photo' ? message.content.replace(/^📷 ?/u, '') : message.content.split('\n').slice(1).join('\n'));
     return;
   }
   await send(client.id, message.content);
+  bot.lastSent=Date.now();
 };
 
 // ---------- Входящие ----------
 
 // Каждое входящее лежит в базе, пока не обработано до конца. Поэтому перезапуск, обрыв связи и сбой базы ничего не теряют.
-const LATER = Symbol('ответим позже');
-const working = new Set(), tries = new Map(); // номера входящих в работе и сколько раз не вышло
-async function finish(ids) {
-  await inbox.done(ids).catch((err) => console.error('база:', err.message));
-  for (const id of ids) { working.delete(id); tries.delete(id); }
-}
-async function failed(ids, chat, err) {
-  console.error('telegram:', err.message);
-  const n = (tries.get(ids[0]) || 0) + 1;
-  for (const id of ids) { working.delete(id); tries.set(id, n); } // replay попробует ещё раз
-  if (n < 5) return;
-  await finish(ids);
-  await send(chat, chat === state.owner?.id ? '⚠️ Не получилось выполнить. Попробуйте ещё раз.' : 'Извините, у нас небольшие неполадки. Напишите, пожалуйста, ещё раз чуть позже.').catch(() => {});
-}
 export async function replay() {
   if (bot.status !== 'on') return;
   for (const update of await inbox.all()) accept(update);
 }
 
-const pending = new Map();
-function fromClient(id, chat, part, { update_id: update, message }) {
-  const wait = pending.get(id) || { parts: [], updates: [] };
-  wait.parts.push({ ...part, from: message?.message_id });
-  wait.updates.push(update);
-  clearTimeout(wait.timer);
-  wait.timer = setTimeout(() => {
-    pending.delete(id);
-    typing(chat);
-    core.clientMessage(id, wait.parts, wait.updates).then(() => finish(wait.updates), (err) => {
-      if (id !== 'test-tg') return failed(wait.updates, chat, err);
-      console.error('проверка:', err.message);
-      send(chat, '⚠️ Не получилось ответить. Попробуйте ещё раз.').catch(() => {});
-      return finish(wait.updates);
-    });
-  }, WAIT);
-  pending.set(id, wait);
-  return LATER;
-}
-
 async function setMode(changes) {
-  Object.assign(state.owner, { answering: null, fixing: null }, changes);
+  Object.assign(state.owner, { answering: null, fixing: null, deciding: false }, changes);
   await save();
 }
 
-async function finishTalk() {
+async function finishTalk(explicit=false) {
   const id = state.owner.talking;
   await setMode({ talking: null });
   if (!id) return '';
-  await core.release(id);
+  if (!explicit && isWork(id)) return (await clients.get(id))?.paused ?
+    'Рабочий чат остался на паузе. Верните ИИ в CRM или через Hermes. ' : '';
+  try { await core.release(id); } catch (err) {
+    if (err instanceof DbError) return 'Диалог остался у сотрудника. '+err.message+' ';
+    throw err;
+  }
   const client = await clients.get(id);
+  if (isWork(id) && client && !client.business?.consent) return 'Диалог ждёт согласия кандидата. ';
   return client ? t`Клиенту ${core.who(client)} снова отвечаю я. ` : '';
+}
+
+// Бота вернули на сайте, а владелец ещё переписывается отсюда: сразу говорим ему об этом, иначе следующие его слова ушли бы человеку.
+export async function released(id) {
+  if (state.owner?.talking !== id) return;
+  await setMode({ talking:null });
+  await send(state.owner.id, t`Автоответы в чате возобновлены. То, что вы пишете здесь, клиенту больше не уходит.`, keyboard()).catch((err) => console.error('telegram, владелец:', err.message));
 }
 
 // Голосом или фото владелец может и учить бота, и ответить клиенту.
@@ -205,23 +227,23 @@ async function ownerMedia(message, media, caption, update) {
   const { owner } = state, ref = await tgRefs.get(message.reply_to_message?.message_id), album = message.media_group_id;
   const asWords = media.kind === 'voice' ? '🎤 ' : media.kind === 'photo' ? `📷 ${caption}`.trim() : `📎 ${[media.name || 'файл', caption].filter(Boolean).join('\n')}`;
   const file = { kind: media.kind, id: media.id, mime: media.mime, ...(media.name ? { name: media.name } : {}) };
-  if (album && albums.has(album)) return core.ownerSays(albums.get(album), asWords, 'tg', '', [file]);
+  if (album && albums.has(album)) { const to = albums.get(album); return core.ownerSays(to.client, asWords, 'tg', '', [file], to.question); }
   const talkingTo = ref?.question || ref?.client || owner.answering || owner.talking;
   if (album && talkingTo) {
     const question = !ref?.client && (ref?.question || owner.answering);
     const client = ref?.client || (question ? (await questions.get(question))?.client : owner.talking);
-    if (client) { albums.set(album, client); setTimeout(() => albums.delete(album), 10 * 60000).unref(); }
+    if (client) { albums.set(album, { client, question }); setTimeout(() => albums.delete(album), 10 * 60000).unref(); }
   }
-  if (!talkingTo && !owner.fixing && owner.mode === 'test') {
+  if (!talkingTo && !owner.fixing && owner.mode === 'test' && !(owner.deciding && media.kind === 'voice')) {
     await clients.ensure('test-tg');
     return fromClient('test-tg', owner.id, { ...media, caption, load: () => download(media.id) }, update);
   }
-  if (!talkingTo && !readable(media)) return send(owner.id, 'Файлы и видео я пока не читаю. Скопируйте текст прямо сюда, хоть целиком, или пришлите фото страницы.');
+  if (!talkingTo && !readable(media)) return send(owner.id, 'В Telegram я читаю текст и фото. Для PDF, Word и Excel откройте «Обучение» на сайте и нажмите скрепку.');
   typing(owner.id);
   if (media.kind === 'voice' && !talkingTo && (media.seconds > VOICE_SECONDS || media.bytes > VOICE_BYTES)) return send(owner.id, 'Голосовое длиннее двух минут не разобрать. Запишите частями.');
   let words = '';
   try {
-    if (media.kind === 'voice') words = media.seconds > VOICE_SECONDS || media.bytes > VOICE_BYTES ? '' : await hear(await download(media.id));
+    if (media.kind === 'voice' && !talkingTo) words = media.seconds > VOICE_SECONDS || media.bytes > VOICE_BYTES ? '' : await hear(await download(media.id));
     else if (!talkingTo) words = await copyOut(await download(media.id), media.mime, caption);
   } catch (err) {
     if (!talkingTo) return send(owner.id, `⚠️ ${err.message}`);
@@ -229,13 +251,15 @@ async function ownerMedia(message, media, caption, update) {
   // Клиенту уходит само голосовое или фото, а в истории рядом лежит текст.
   if (talkingTo) return fromOwner(message, `${asWords}${words}`.trim(), update, [file]);
   if (!words) return send(owner.id, 'На фото не нашёл ничего, что можно запомнить.');
-  return fromOwner(message, [caption, words].filter(Boolean).join('\n'), update);
+  const text = [caption, words].filter(Boolean).join('\n');
+  if (media.kind === 'photo' && !owner.fixing) return core.reviewMaterial(text, 'tg');
+  return fromOwner(message, text, update);
 }
 
 async function fromOwner(message, text, update, files = []) {
   const { owner } = state;
   if ([TEACH, TEST, KNOW, ...LEADS, BACK].includes(text)) {
-    const returned = await finishTalk(); // любая кнопка меню заканчивает личный разговор
+    const returned = await finishTalk(text===BACK); // любая кнопка меню заканчивает личный разговор
     if (text === BACK) return send(owner.id, returned || 'Я и так на связи.', keyboard());
     if (text === TEACH) { await setMode({ mode: 'teach' }); return send(owner.id, `${returned}Слушаю. Что запомнить?`, keyboard()); }
     if (text === TEST) {
@@ -245,16 +269,18 @@ async function fromOwner(message, text, update, files = []) {
     }
     if (text === KNOW) {
       const list = rules.all().map((r) => `• ${r.text}`).join('\n') || 'Пока ничего.';
-      return send(owner.id, t`${returned}Магазин «${state.shop}». Я знаю:\n${list}\n\nЧтобы изменить, просто напишите: «забудь про …» или «теперь …».`, keyboard());
+      return send(owner.id, t`${returned}${hiring() ? 'Компания' : 'Магазин'} «${state.shop}». Я знаю:\n${list}\n\nЧтобы изменить, просто напишите: «забудь про …» или «теперь …».`, keyboard());
     }
     const open = await leads.open();
     if (!open.length) return send(owner.id, t`${returned}Открытых заявок нет.`, keyboard());
     for (const l of open.reverse()) {
       await send(owner.id, `${stages.get(l.status)?.name} · ${new Date(l.at).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}\n${l.name} ${l.contact}\n${l.answers ? core.formText(l) : l.items}${l.amount ? `\n${money(l.amount)}` : ''}`, markupFor({ lead: l.id, client: l.client }));
     }
+    if (open[0].total > open.length) await send(owner.id, t`Это последние ${open.length} из ${open[0].total}. Все остальные — на сайте, в разделе «Заявки».`);
     return undefined;
   }
   const ref = await tgRefs.get(message.reply_to_message?.message_id);
+  if (ref && (owner.answering || owner.fixing)) await setMode({}); // ответил на само сообщение: кнопка больше не ждёт, иначе следующие слова ушли бы человеку
   if (ref?.question) return core.ownerAnswer(ref.question, text, 'tg', files);
   if (ref?.client) return core.ownerSays(ref.client, text, 'tg', '', files);
   if (owner.answering) {
@@ -264,9 +290,13 @@ async function fromOwner(message, text, update, files = []) {
   }
   if (owner.fixing) {
     const id = owner.fixing;
-    await setMode({});
-    return core.fixAnswer(id, text, 'tg');
+    await core.fixAnswer(id, text, 'tg');
+    return setMode({ deciding: true });
   }
+  // «Да» после исправления относится к «Запомнить?», даже если идёт проверка бота.
+  const deciding = owner.deciding && (core.agrees(text) || core.refuses(text));
+  if (owner.deciding) await setMode({});
+  if (deciding) return core.ownerMessage(text, 'tg');
   if (owner.talking) return core.ownerSays(owner.talking, text, 'tg', '', files);
   if (owner.mode === 'test') {
     await clients.ensure('test-tg');
@@ -282,6 +312,13 @@ async function onMessage(message, update) {
   const text = textOf(message);
   const start = text.match(/^\/start(?:\s+(\S+))?$/);
 
+  // Кнопка Telegram «Управлять ботом» открывает личный чат с обычным ботом.
+  const manage=start?.[1]?.match(/^bizChat(\d+)$/);
+  if (manage && state.business?.account===id && state.business.confirmed) {
+    const c=await clients.get(workId(id,Number(manage[1])));
+    return send(id,c ? 'Код чата '+c.ref+'. '+(c.paused?'Отвечаете вы.':'Для перехвата ответьте с рабочего профиля.')+
+      ' Управление доступно в CRM и личном чате Hermes.' : 'Чат пока не появился в CRM.');
+  }
   if (start?.[1] && start[1] === state.linkCode) {
     state.owner = { id, name, mode: 'teach' };
     newLinkCode(); // ссылка одноразовая
@@ -289,10 +326,26 @@ async function onMessage(message, update) {
     return send(id, help(), keyboard());
   }
   const media = mediaOf(message), part = media ? { ...media, caption: message.caption?.trim() || '', load: () => download(media.id) } : { text };
+  // Справка заканчивает личный разговор, как и любая кнопка меню. И если бота уже вернули без нас, слова владельца человеку не отправляем.
+  if (state.owner?.id === id && (start || text === '/help' || (state.owner.talking && !(await clients.get(state.owner.talking))?.paused))) {
+    const back = await finishTalk();
+    if (back) await send(id, back, keyboard());
+  }
   if (!text && !media) return state.owner?.id === id ? send(id, 'Я понимаю текст, голосовые и фото.') : undefined; // служебные сообщения Telegram
   if (state.owner?.id === id && media) return ownerMedia(message, media, part.caption, update);
   if (state.owner?.id === id) return start || text === '/help' ? send(id, help(), keyboard()) : fromOwner(message, text, update);
 
+  // В найме бот обслуживает профиль и команды владельца. Вопросы водителей
+  // принимаем только в рабочем чате, где есть процедура получения согласия.
+  if (hiring()) {
+    if (!state.automation || choice(text,false)==='stop') return;
+    const channel=businessState();
+    const url=channel.active && /^[a-z0-9_]{4,32}$/i.test(channel.username || '') ? 'https://t.me/'+channel.username : '';
+    const uk=language(text,message.from.language_code==='uk'?'uk':'ru')==='uk';
+    return send(id,url
+      ? (uk?'Щоб обговорити вакансію, напишіть у робочий профіль ':'Чтобы обсудить вакансию, напишите в рабочий профиль ')+url
+      : uk?'Цей бот не приймає анкети. Зверніться до роботодавця за контактом з оголошення.':'Этот бот не принимает анкеты. Обратитесь к работодателю по контакту из объявления.');
+  }
   const client = await clients.ensure(String(id), { name, username });
   if (start?.[1] && !client.source && state.sources.some((s) => s.code === start[1])) await clients.update(client.id, { source: start[1] }); // пришёл по ссылке из объявления
   return start ? core.greet(String(id)).catch((err) => console.error('приветствие:', err.message)) : fromClient(String(id), id, part, update); // недоставленное приветствие бот пошлёт ещё раз сам
@@ -303,6 +356,7 @@ async function onEdit(message, update) {
   const { id } = message.from, text = textOf(message), key = String(id);
   if (!text || message.location) return undefined;
   if (state.owner?.id === id) return send(id, 'Исправленные сообщения я не перечитываю. Напишите, что поменять, новым сообщением.');
+  if (hiring()) return;
   const part = pending.get(key)?.parts.find((p) => p.from === message.message_id);
   if (part) { part[part.kind ? 'caption' : 'text'] = text; return undefined; }
   const client = await clients.get(key), said = client ? (await messages.recent(key, 20)).filter((m) => m.role === 'user') : [];
@@ -323,6 +377,7 @@ async function onButton(query) {
   await answer();
   if (action === 'yes' || action === 'no') {
     if (place) await call('editMessageReplyMarkup', place).catch(() => {});
+    if (state.owner.deciding) await setMode({ answering: state.owner.answering, fixing: state.owner.fixing }); // решил кнопкой: следующее «да» уже не об этом
     return core.decide(id, action === 'yes', 'tg');
   }
   if (action === 'answer') {
@@ -334,27 +389,66 @@ async function onButton(query) {
     return send(me, 'Как надо было ответить? Напишите или скажите своими словами.');
   }
   if (action === 'take') {
-    if (state.owner.talking && state.owner.talking !== id) await finishTalk();
+    const back = state.owner.talking && state.owner.talking !== id ? await finishTalk() : '';
     const client = await core.takeOver(id);
     if (!client) return send(me, 'Этого разговора уже нет.');
     await setMode({ talking: id });
-    return send(me, t`Теперь с клиентом ${core.who(client)} говорите вы. Всё, что вы напишете, уйдёт ему слово в слово, а я молчу. Закончите — нажмите «${BACK}».`, TALKING);
+    return send(me, back + t`Теперь с клиентом ${core.who(client)} говорите вы. Всё, что вы напишете, уйдёт ему слово в слово, а я молчу. Закончите — нажмите «${BACK}».`, TALKING);
   }
   if (action === 'free') {
-    if (state.owner.talking === id) return send(me, await finishTalk(), keyboard());
-    await core.release(id);
+    if (state.owner.talking === id) return send(me, await finishTalk(true), keyboard());
+    try { await core.release(id); } catch (err) {
+      if (err instanceof DbError) return send(me,err.message,keyboard());
+      throw err;
+    }
     return send(me, 'Хорошо, снова отвечаю я.', keyboard());
   }
   return undefined;
 }
 
-function accept(update) {
+const workIO={
+  get botId() { return bot.id; },
+  part(m) {
+    const media=mediaOf(m);
+    return { from:m.message_id, ...(media ? { ...media,caption:m.caption?.trim() || '',load:()=>download(media.id) } : { text:textOf(m) }) };
+  },
+  load:download,
+  order:'tg-business',
+  typing:(person,chat)=>person ? call('sendChatAction',{chat_id:person.business.peer, business_connection_id:person.business.connection,action:'typing'}) : typing(chat),
+  failure:err=>console.error('telegram:',err.message),
+  async exhausted(chat) {
+    if (chat==null) { bot.lastFailure=Date.now(); return; }
+    await send(chat, chat === state.owner?.id ? '⚠️ Не получилось выполнить. Попробуйте ещё раз.' : 'Извините, у нас небольшие неполадки. Напишите, пожалуйста, ещё раз чуть позже.').catch(() => {});
+  },
+  testError(chat,err) {
+    console.error('проверка:', err.message);
+    send(chat, '⚠️ Не получилось ответить. Попробуйте ещё раз.').catch(() => {});
+  },
+  notice: (person,text)=>businessSend(person,text,[],false,true),
+  notify(person,text) {
+    if (state.owner && bot.status==='on') {
+      const owner=state.owner.id;
+      core.inOrder('tg-notify',()=>owner===state.owner?.id && send(owner,`Чат ${person.ref}. ${text}`))
+        .catch(()=>{bot.lastFailure=Date.now();});
+    }
+  },
+};
+
+const queue=createQueue(workIO);
+const {working,pending,fromClient,finish,failed,LATER}=queue;
+core.out.incoming = id => pending.has(id);
+export const notifyWorker = workIO.notify;
+export function accept(update) {
   const id = update.update_id, message = update.message || update.edited_message, from = message?.from || update.callback_query?.from;
   if (working.has(id)) return;
   working.add(id);
+  const event=update.business_message || update.edited_business_message || update.deleted_business_messages;
+  if (update.business_connection || event || update.prepared) {
+    return queue.handleBusiness(update,event);
+  }
   const ours = from && !from.is_bot && (!message || message.chat?.type === 'private');
   const job = () => (update.message ? onMessage(message, update) : message ? onEdit(message, update) : onButton(update.callback_query));
-  (ours ? core.inOrder(`tg-${from.id}`, job) : Promise.resolve())
+  return (ours ? core.inOrder(`tg-${from.id}`, job) : Promise.resolve())
     .then((result) => (result === LATER ? undefined : finish([id])), (err) => failed([id], from.id, err));
 }
 
@@ -362,9 +456,9 @@ async function poll(mine) {
   let pause = 1000;
   while (mine === generation) {
     try {
-      const updates = await call('getUpdates', { offset: state.tgOffset, timeout: 50, allowed_updates: ['message', 'edited_message', 'callback_query'] }, 65000);
+      const updates = await call('getUpdates', { offset: state.tgOffset, timeout: 50, allowed_updates: ['message','edited_message','callback_query','business_connection','business_message','edited_business_message','deleted_business_messages'] }, 65000);
       if (mine !== generation) return;
-      Object.assign(bot, { status: 'on', error: '' });
+      Object.assign(bot, { status: 'on', error: '',lastPoll:Date.now() });
       pause = 1000;
       if (!updates.length) continue;
       // Пока сообщения не записаны, Telegram о них помнит: не вышло записать — получим их ещё раз.
@@ -384,7 +478,13 @@ export async function connect(token) {
   const me = await call('getMe', {}, 20000, token).catch((err) => {
     throw new Error(err.code === 401 || err.code === 404 ? 'Telegram не принял токен. Скопируйте его из @BotFather целиком.' : err.message);
   });
+  stop();
   if (secrets.telegram !== token) {
+    if (secrets.telegram) {
+      state.owner=null;
+      state.business=null;
+      newLinkCode();
+    }
     secrets.telegram = token;
     keepOut('telegram', false);
     state.tgOffset = 0;
@@ -392,16 +492,27 @@ export async function connect(token) {
     await tgRefs.clear();
     await save();
   }
-  Object.assign(bot, { username: me.username, status: 'on', error: '' });
+  Object.assign(bot, { id:me.id, secretary:!!me.can_connect_to_business,username:me.username,status:'on',error:'',lastPoll:Date.now() });
+  await verifyBusiness();
   await replay(); // то, что не успели до перезапуска
   poll(++generation);
+}
+
+export async function verifyBusiness() {
+  const b=state.business;
+  if (!b || b.botId!==bot.id) return;
+  const live=await call('getBusinessConnection',{business_connection_id:b.id}).catch(()=>null);
+  if (state.business!==b) return;
+  if (!live || live.id!==b.id || live.user?.id!==b.account) { invalidateBusiness(); return; }
+  const changed=b.rights!==(live.is_enabled===true && live.rights?.can_reply===true) || b.connected!==live.is_enabled;
+  if (binding(bot.id,live) && changed) await save();
 }
 
 // Перед остановкой: новое не берём, начатое доделываем. Остальное ждёт в базе.
 export function stop() {
   generation++;
-  for (const wait of pending.values()) clearTimeout(wait.timer);
-  pending.clear();
+  invalidateBusiness(); forgetWaiting(false);
+  queue.stop();
 }
 
 // При запуске программы: если сети ещё нет, пробуем снова.
@@ -423,6 +534,8 @@ export async function disconnect() {
   delete secrets.telegram;
   keepOut('telegram', true);
   state.owner = null;
+  state.business = null;
+  newLinkCode();
   await save();
-  Object.assign(bot, { username: '', status: 'off', error: '' });
+  Object.assign(bot, { id:0, username:'',status:'off',error:'',secretary:false,lastPoll:0 });
 }

@@ -1,3 +1,7 @@
+import { whatsappPanel, waLabel } from '/whatsapp.mjs';
+import { accountLabels, callbackReason, showHealth, showQuality, showReport, showExamples } from '/service.mjs';
+import { conversationPanel } from '/conversations.mjs';
+import { materials } from '/materials.mjs';
 import { after, tagged, words } from '/words.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -5,6 +9,16 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const button = (text, onclick, cls = 'small') => { const b = el('button', cls, text); b.type = 'button'; b.onclick = onclick; return b; };
 const svg = (tag, attrs) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
 const ICONS = {
+  panel: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M9 4v16',
+  plus: 'M12 5v14M5 12h14',
+  pin: 'M9 4h6M10 4l-1 7-3 3v1h12v-1l-3-3-1-7M12 15v6',
+  find: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+  archive: 'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
+  back: 'M20 12H4m7-7-7 7 7 7',
+  attach: 'M20 11.5 11 20.4a5.5 5.5 0 0 1-7.8-7.8l9.6-9.5a3.9 3.9 0 1 1 5.5 5.5L9 18a2.2 2.2 0 0 1-3.1-3.1L14.5 6',
+  mic: 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6',
+  sendLesson: 'M12 20V4M5 11l7-7 7 7',
+  arrow: 'M9 5l7 7-7 7',
   overview: 'M5 20v-7M12 20V4M19 20v-11', leads: 'M4 4h6v16H4zM14 4h6v10h-6z', clients: 'M4 5h16v11H10l-5 4v-4H4z',
   follow: 'M12 4a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17M12 8v5l3.5 2', know: 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11M9 8h6',
   teach: 'M4 5h16v10h-8l-4 4v-4H4zM8 10h8', more: 'M5 12h.01M12 12h.01M19 12h.01', setup: 'M4 8h8M18 8h2M4 16h2M12 16h8M15 5.5v5M9 13.5v5',
@@ -24,8 +38,31 @@ const t = tagged(() => S?.mode);
 const PAGES = { owner: { overview: 'Обзор', leads: 'Заявки', clients: 'Чаты', follow: 'Напоминания', know: 'База знаний', teach: 'Обучение', setup: 'Настройки' }, manager: { leads: 'Заявки', clients: 'Чаты' } };
 let S = null; // общее состояние с сервера
 let tab = '', mode = null, person = null, days = 30, only = 'all', invite = '';
-const EXTRA = ['follow', 'teach', 'setup']; // на телефоне лежат под кнопкой «Ещё»
+const whatsapp=whatsappPanel({$,post,time});
+const EXTRA = ['follow', 'know', 'setup']; // на телефоне лежат под кнопкой «Ещё»
 const shown = {};
+const chatDrafts = new Map(), responding = new Set();
+let selection = 0, opening = false;
+const chatFromHash = () => location.hash.match(/^#teach\/([\w-]+)$/)?.[1];
+const currentPage = () => location.hash.slice(1).split('/')[0];
+const pageHash = name => name === 'teach' && S?.chatId ? `#teach/${S.chatId}` : `#${name}`;
+const statePath = (chat, known = '') => chat
+  ? `state?chat=${encodeURIComponent(chat)}` + (known ? `&known=${encodeURIComponent(known)}` : '')
+  : 'state';
+function rememberChat(s) {
+  // В браузере остаётся только идентификатор. Сообщения и названия берём из БД.
+  const key = `crm.training.${s.me.id}.${s.mode}`;
+  try {
+    sessionStorage.setItem(key,s.chatId);
+    localStorage.setItem(key,s.chatId);
+  } catch { /* В приватном режиме достаточно ссылки. */ }
+}
+function preferredChat(s) {
+  const key = `crm.training.${s.me.id}.${s.mode}`;
+  let id;
+  try { id = sessionStorage.getItem(key) || localStorage.getItem(key); } catch {}
+  return s.chats?.some(c => c.id === id && !c.archived) ? id : null;
+}
 
 // Постоянные надписи страницы написаны для продаж. Запоминаем их один раз и меняем слова вместе с режимом.
 const fixed = [];
@@ -38,10 +75,10 @@ function setWords() {
   for (const [node, key, text] of fixed) node[key] = words(text, S.mode);
   for (const key of Object.keys(shown)) delete shown[key];
   document.querySelectorAll('#nav [data-tab]').forEach((b) => { b.children[1].textContent = words(PAGES[S.me.role][b.dataset.tab], S.mode); });
-  $('wonOption').textContent = hiring() ? 'Вышел на работу' : 'Деньги получены';
+  $('wonOption').textContent = hiring() ? 'Вышел на линию' : 'Деньги получены';
   $('knowAsk').placeholder = hiring() ? 'Скажите словами, что добавить или поменять: «Стаж теперь от 5 лет»' : 'Скажите словами, что добавить или поменять: «Доставка теперь $5»';
-  $('followAsk').placeholder = `Скажите словами: «Дожимай пять раз», «По воскресеньям не пиши», «Напиши ${hiring() ? 'Мирбеку' : 'Анне'} завтра в 10»`;
-  $('lesson').placeholder = hiring() ? 'Нужен водитель, стаж от…' : 'Запомни: …';
+  $('followAsk').placeholder = hiring() ? 'Пожелания рекрутёру' : 'Например, «По воскресеньям не пиши»';
+  $('lesson').placeholder = 'Сообщение…';
   $('client').placeholder = hiring() ? 'Здравствуйте, ищу работу…' : 'Здравствуйте, …';
 }
 
@@ -52,7 +89,7 @@ async function ask(path, body) {
   let res;
   try {
     res = await fetch(`/api/${path}`, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  } catch { throw new Error('Программа продавца не отвечает. Проверьте интернет или сервер.'); }
+  } catch { throw new Error('CRM не отвечает. Проверьте интернет или сервер.'); }
   const data = await res.json().catch(() => ({ error: 'Сервер ответил непонятно. Обновите страницу.' }));
   if (res.status === 401 && path !== 'login') throw Object.assign(new Outside(data.error), { empty: data.empty });
   if (!res.ok) throw new Error(data.error);
@@ -62,8 +99,14 @@ function showError(text) { $('error').textContent = text; $('error').hidden = !t
 async function post(action, body = {}) {
   showError('');
   try {
-    const data = await ask(action, body);
-    render(data);
+    const session = S, request = selection;
+    let data = await ask(action, { ...body, expectedMode: session?.mode, chatId: session?.chatId });
+    if (action === 'mode' && data.chats) {
+      const wanted = preferredChat(data);
+      if (wanted && wanted !== data.chatId) data = await ask(statePath(wanted));
+    }
+    if (!S || session.me.id !== S.me.id || session.mode !== S.mode && data.mode !== S.mode) return null;
+    if (data.version >= S.version && !opening && request === selection && session.chatId === S.chatId) render(data);
     return data;
   } catch (err) {
     if (err instanceof Outside) showGate(err.empty); else showError(err.message);
@@ -88,6 +131,7 @@ function showGate(empty) {
   $('app').hidden = true;
   $('tip').hidden = true;
   if (!$('gate').hidden) return;
+  if (S) clearWorkspace();
   S = null;
   $('gate').hidden = false;
   $('gateTitle').textContent = 'Вход';
@@ -130,10 +174,15 @@ $('logout').onclick = async () => { await ask('logout', {}).catch(() => {}); loc
 
 // ---------- Общее ----------
 
-function openTab(name) {
+function openTab(name, keepHash = false) {
+  if (tab === 'teach' && name !== tab) {
+    selection++; opening = false;
+    cancelMedia(); preview.close(); conversations.close();
+  }
   tab = name;
+  window.scrollTo(0, 0);
   $('nav').classList.remove('open');
-  history.replaceState(null, '', `#${name}`);
+  if (!keepHash) history.replaceState(null, '', pageHash(name));
   showError('');
   document.querySelectorAll('[data-page]').forEach((p) => { p.hidden = p.dataset.page !== name; });
   document.querySelectorAll('#nav [data-tab]').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === name));
@@ -142,27 +191,75 @@ function openTab(name) {
   return loadTab();
 }
 async function loadTab() {
+  $('demoNote').hidden = !S.badges.demo || !['overview', 'clients', 'leads', 'follow'].includes(tab);
   if (tab === 'overview') await loadReport();
   if (tab === 'leads') drawBoard((await post('board'))?.result);
   if (tab === 'follow') drawTurns((await post('followUps'))?.result);
-  if (tab === 'clients') { await loadPeople(); if (person) await openPerson(person); }
+  if (tab === 'clients') { await loadPeople(); if (person) await openPerson(person,false); }
 }
 const goTo = (client) => { person = client; return openTab('clients'); };
 
 function setMode(next) {
+  if (next) {
+    if (conversations.active()?.archived) {
+      openTab('teach');
+      studioView('talk');
+      showError('Восстановите беседу из архива или начните новый чат для обучения.');
+      return;
+    }
+    if (lesson.value.trim() || lesson.readOnly || material) {
+      showError('В чате обучения уже есть черновик. Сначала завершите или очистите его.');
+      return;
+    }
+    cancelMedia();
+    openTab('teach');
+    studioView('talk');
+  }
   mode = next;
+  $('interview').hidden = Boolean(next);
+  $('attach').hidden = Boolean(next);
+  $('mic').hidden = Boolean(next);
   $('mode').hidden = !next;
   if (next) { $('modeText').textContent = next.title; $('lesson').focus(); }
 }
 
 function render(s) {
   const first = !S;
+  // Вход мог смениться в соседней вкладке. Строим интерфейс заново с правами нового пользователя.
+  if (S && (S.me.id !== s.me.id || S.me.role !== s.me.role)) {
+    showGate();
+    location.reload();
+    return;
+  }
+  const reset = S && (S.mode !== s.mode || S.db?.kind !== s.db?.kind);
+  if (reset) clearWorkspace();
+  const changed = reset || S?.chatId !== s.chatId;
+  if (changed && S?.chatId && !reset) {
+    if (lesson.value || mode || material) chatDrafts.set(S.chatId, { text: lesson.value, material, mode });
+    else chatDrafts.delete(S.chatId);
+    cancelMedia(); preview.close(); $('review').close();
+    for (const bar of bars) bar.since = null;
+  }
   S = s;
+  if (changed && s.chatId) {
+    const draft = chatDrafts.get(s.chatId);
+    lesson.value = draft?.text || '';
+    setMaterial(draft?.material || null);
+    setMode(null);
+    if (draft?.mode) {
+      mode = draft.mode;
+      $('modeText').textContent = mode.title;
+      $('mode').hidden = false;
+      $('attach').hidden = $('mic').hidden = true;
+    }
+    rememberChat(s);
+    requestAnimationFrame(fitLesson);
+  }
   $('gate').hidden = true;
   $('app').hidden = false;
   const pages = PAGES[s.me.role];
   $('brand').textContent = s.shop === 'Пример' ? t`ИИ-продавец` : s.shop;
-  $('job').textContent = s.shop !== 'Пример' ? t`ИИ-продавец` : s.mode === 'hiring' ? 'Набор сотрудников' : 'Продажи';
+  $('job').textContent = s.shop !== 'Пример' ? t`ИИ-продавец` : s.mode === 'hiring' ? 'Пассажирские рейсы' : 'Продажи';
   document.title = $('brand').textContent;
   $('meName').textContent = s.me.name;
   if (first) {
@@ -178,33 +275,91 @@ function render(s) {
     badge.title = id === 'leads' ? t`Новые заявки` : 'Ждут ответа';
   }
   document.querySelectorAll('#nav .count').forEach((b) => { b.hidden = !Number(b.textContent); });
-  $('demoNote').hidden = !s.badges.demo || s.me.role !== 'owner';
+  $('demoNote').hidden = !s.badges.demo || !['overview', 'clients', 'leads', 'follow'].includes(tab);
+  $('demoNote').querySelector('button').hidden = s.me.role !== 'owner';
   if (s.me.role === 'owner') drawOwner(s);
-  if (first) openTab(Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : Object.keys(pages)[0]);
+  if (first) openTab(Object.hasOwn(pages,currentPage()) ? currentPage() : Object.keys(pages)[0]);
+  else if (tab === 'teach' && changed && location.hash !== pageHash('teach')) history.replaceState(null,'',pageHash('teach'));
 }
 
 // ---------- Обзор ----------
 
+function setupStep(id) {
+  openTab('setup');
+  $(id).scrollIntoView({ block: 'center' });
+  $(id).querySelector('input')?.focus({ preventScroll: true });
+}
+function overviewStatus(s,known) {
+  const u=s.service,b=u.channel;
+  const watch=u.lastWatch && Date.now()-u.lastWatch<=900000;
+  const tg=u.online && b.confirmed && ['paused','active'].includes(b.status);
+  const wa=u.whatsapp?.online && u.whatsapp.confirmed;
+  const profile=tg || wa;
+  const ai=s.hasKey && !u.modelError;
+  const available=ai && known && !u.hold && (tg && b.active || wa && u.whatsapp.active);
+  const title=!u.automation?'На паузе':u.hold?'Проверьте вакансию':available?'На связи':'Не готов';
+  return {ai,available,watch,profile,tg,wa,title};
+}
+async function openStage(key) {
+  await openTab('leads');
+  const picker=$('boardStage');
+  if([...picker.options].some(o=>o.value===key)) {
+    picker.value=key;
+    picker.dispatchEvent(new Event('change'));
+  }
+}
 function drawStart(s) {
-  const own = s.rules.length && !s.rules.some((r) => r.demo), nobody = !s.badges.clients;
+  const nobody = !s.badges.clients, known = s.rules.some((r) => r.kind === (hiring() ? 'vacancy' : 'product') && !r.demo);
+  const u=s.service, b=u.channel, st=overviewStatus(s,known);
+  $('pulse').hidden=$('todayTasks').hidden=!hiring();
+  $('todo').hidden=hiring();
+  if(hiring()) {
+    const indicators=[
+      ['Рекрутёр',st.title,st.available,'autoControl'],
+      ['DeepSeek',!s.hasKey?'Нет ключа':u.modelError?'Нужна проверка':u.modelChecked && Date.now()-u.modelChecked<=900000?'Подключён':'Ключ сохранён',st.ai,'stepKey'],
+      ['Рабочий Telegram',st.tg?b.username?'@'+b.username:'Подтверждён':!s.bot.saved?'Не подключён':!u.online?'Нет связи':accountLabels[b.status],st.tg,s.bot.saved?'stepBusiness':'stepBot'],
+      ['WhatsApp',waLabel(u.whatsapp),st.wa,'stepWhatsApp'],
+      ['Hermes',st.watch?'Проверка в '+clock(u.lastWatch):u.lastWatch?'Проверка устарела':'Нет проверок',st.watch,'stepHermes']
+    ];
+    block('pulse',indicators,()=>indicators.map(([name,value,ok,id])=>{
+      const x=button('',()=>name==='Рекрутёр' && u.hold?goKnow('vacancy'):setupStep(id),'signal');
+      x.append(el('span','dim',name),el('strong',ok?'positive':'',value));
+      x.title=name+' · '+value+' · Открыть настройки';
+      return x;
+    }));
+    const tasks=[
+      ['Ждут ответа',s.badges.waiting,()=>{ only='waiting'; many=PEOPLE; person=null; $('search').value=''; openTab('clients'); }],
+      ['Новые анкеты',s.badges.fresh,()=>openStage(s.stages.some(t=>t.id==='form')?'form':'new')],
+      ['Пора связаться',u.callbacks,async()=>{ await openTab('follow'); $('callbackPanel').scrollIntoView({block:'center'}); }],
+      [s.stages.find(t=>t.id==='ready')?.name,s.badges.firstShift,()=>openStage('ready')]
+    ].filter(([title])=>title);
+    $('todayTasks').hidden=nobody && !u.callbacks && !s.badges.waiting;
+    block('todayTasks',tasks,()=>tasks.map(([label,count,go])=>{
+      const x=button('',go,'taskJump');x.append(el('b',count?'has':'',count||0),el('span','',label),icon('arrow'));return x;
+    }));
+  }
   const steps = [
-    [s.hasKey, 'Подключить DeepSeek', 'Без него бот не отвечает.', 'Подключить', 'setup'],
-    [s.bot.saved, 'Подключить бота Telegram', t`Через него боту пишут клиенты.`, 'Подключить', 'setup'],
-    [own, hiring() ? 'Записать свои вакансии и анкету' : 'Записать свои товары', 'Пока бот отвечает по выдуманному примеру.', 'Обучить', 'teach'],
-    ...(hiring() ? [[s.rules.some((r) => r.kind === 'perk' && !r.demo), 'Рассказать, чем ваша работа лучше других', 'Этим бот будет заинтересовывать людей.', 'Обучить', 'teach']] : []),
+    [hiring()?st.ai:s.hasKey, 'Подключить DeepSeek', 'Для диалога, фото и диктовки нужен ключ API.', () => setupStep('stepKey')],
+    [known && !u.hold, u.hold?'Исправить условия вакансии':'Собрать базу знаний в чате', u.hold?'Приглашения остановлены. Проверьте оформление.':'Обсудите условия с DeepSeek и подтвердите записи.', () => { if(u.hold)return goKnow('vacancy'); openTab('teach'); studioView('talk'); }],
+    [known && s.hasKey && s.test.some(m => m.role === 'assistant' && !m.owner && !m.failed), 'Проверить ответы', 'Попробуйте задать вопрос в тестовом чате.', () => { openTab('teach'); studioView('try'); }],
+    [hiring()?st.profile:s.bot.saved, hiring()?'Подключить WhatsApp или Telegram':'Подключить Telegram', hiring()?'Выберите канал для откликов и подтвердите профиль.':'Сначала добавьте токен бота CRM.', () => setupStep(hiring()?s.bot.saved && !u.whatsapp?.mode?'stepBusiness':'stepWhatsApp':'stepBot')],
+    ...(hiring()?[
+      [st.watch && u.reports,'Проверить Hermes и сводки',st.watch?'Включите ежедневный отчёт владельцу.':'Нужен запуск проверки из Hermes.',()=>setupStep('stepHermes')],
+      [u.automation && st.available,'Включить автоответы','Для начала ограничьте доступ тестовым чатом.',()=>setupStep('autoControl')]
+    ]:[]),
   ];
-  const done = steps.filter(([ok]) => ok).length, next = steps.find(([ok]) => !ok)?.[1];
-  $('start').hidden = done === steps.length;
-  block('start', [steps, s.mode], () => {
+  const done = steps.filter(([ok]) => ok).length, next = steps.findIndex(([ok]) => !ok);
+  $('start').hidden = done === steps.length || s.badges.demo;
+  block('start', [steps, s.mode,s.bot.saved], () => {
     const head = el('div', 'row'), meter = el('div', 'meter'), fill = el('i');
     fill.style.width = `${(done / steps.length) * 100}%`;
     meter.append(fill);
-    head.append(el('h2', '', 'Запуск бота'), el('span', 'dim', `готово ${done} из ${steps.length}`), meter);
+    head.append(el('h2', 'large', 'Подготовка к запуску'), el('span', 'dim', `${done} из ${steps.length}`), meter);
     const lines = el('div', 'lines');
-    lines.append(...steps.map(([ok, name, why, label, page]) => {
-      const line = el('div', `todo-line${ok ? ' done' : ''}`), text = el('div');
-      text.append(el('b', '', name), ...(ok ? [] : [el('p', 'dim', why)]));
-      line.append(el('span', 'mark', ok ? '✓' : ''), text, ...(ok ? [] : [button(label, () => openTab(page), name === next ? 'small primary' : 'small')]));
+    lines.append(...steps.map(([ok, name, why, go], i) => {
+      const line = button('', go, `todo-line${ok ? ' done' : i === next ? ' current' : ''}`), text = el('div');
+      text.append(el('b', '', name), el('p', 'dim', ok ? 'Готово' : why));
+      line.append(el('span', 'mark', ok ? '✓' : String(i + 1)), text, icon('arrow'));
       return line;
     }));
     return [head, lines];
@@ -213,11 +368,11 @@ function drawStart(s) {
   $('report').hidden = $('period').hidden = nobody;
   block('nobody', [s.mode], () => {
     const text = el('div');
-    text.append(el('h2', 'large', t`Здесь будет путь клиента`), el('p', 'dim', hiring() ? 'Сколько людей написали, заполнили анкету, подошли и вышли на работу. Пока никто не написал.' : 'Сколько людей написали, оставили заявку и оплатили. Пока никто не написал.'),
-      button('Показать на примере', async () => { if (await post('addDemo')) loadTab(); }, 'primary'));
+    text.append(el('h2', 'large', t`Здесь будет путь клиента`), el('p', 'dim', hiring() ? 'Сколько людей написали, заполнили анкету, подошли и вышли на линию. Пока никто не написал.' : 'Сколько людей написали, оставили заявку и оплатили. Пока никто не написал.'),
+      button('Посмотреть демоотчёт', async () => { if (await post('addDemo')) loadTab(); }, 'primary'));
     return [el('div', 'road'), text];
   });
-  block('todo', [s.badges, s.mode], ([b]) => [[b.waiting, 'Ждут ответа', () => { only = 'waiting'; openTab('clients'); }], [b.fresh, t`Новые заявки`, () => openTab('leads')]].filter(([n]) => n).map(([n, name, go]) => { const x = button(name, go, 'todo'); x.append(el('span', 'count', n)); return x; }));
+  block('todo', [s.badges, s.mode], ([b]) => [[b.waiting, 'Ждут ответа', () => { only = 'waiting'; many = PEOPLE; openTab('clients'); }], [b.fresh, t`Новые заявки`, () => openTab('leads')]].filter(([n]) => n).map(([n, name, go]) => { const x = button(name, go, 'todo'); x.append(el('span', 'count', n)); return x; }));
 }
 
 let asked = 0;
@@ -233,7 +388,7 @@ function drawReport(r) {
   block('period', days, () => [7, 30, 90].map((n) => { const b = button(`${n} дней`, () => { days = n; loadReport(true); }, ''); b.setAttribute('aria-pressed', n === days); return b; }));
   const versus = (now, was, show) => (!was ? `в прошлый период: ${show(0)}` : now === was ? 'как в прошлый период' : `${now > was ? '+' : '−'}${show(Math.abs(now - was))} к прошлому периоду`);
   const old = r.before, share = r.clients ? Math.round((r.won / r.clients) * 100) : 0;
-  const stages = hiring() ? [['Написали', r.clients, old.clients], ['Заполнили анкету', r.leads, old.leads, 'от написавших'], ['Подошли', r.fit, old.fit, 'от анкет'], ['Вышли на работу', r.won, old.won, 'от подошедших']]
+  const stages = hiring() ? [['Написали', r.clients, old.clients], ['Заполнили анкету', r.leads, old.leads, 'от написавших'], ['Подошли', r.fit, old.fit, 'от анкет'], ['Вышли на линию', r.won, old.won, 'от подошедших']]
     : [['Написали', r.clients, old.clients], ['Оставили заявку', r.leads, old.leads, 'от написавших'], ['Оплатили', r.won, old.won, 'от заявок']];
   // Главная картинка: сколько людей доходит до каждого шага. Высота столбика — доля от всех написавших.
   block('path', [r, S.mode], () => {
@@ -250,7 +405,7 @@ function drawReport(r) {
       if (!last) road.append(svg('path', { class: 'flow', d: `M${x + wide - gap} ${high}V${high - h}L${x + wide} ${high - tall(stages[i + 1][1])}V${high}z` }));
     });
     const extra = r.sales > r.won ? (hiring() ? ` Всего за это время на работу вышли ${number(r.sales)}, считая тех, кто написал раньше.` : ` Всего за это время оплат ${number(r.sales)}, считая тех, кто написал раньше.`) : '';
-    return [top, road, el('p', 'sum-up', !r.clients ? 'За этот период никто не написал впервые.' : `${hiring() ? `Из 100 написавших на работу выходят ${share}.` : `Из 100 написавших покупают ${share}.`}${extra}`)];
+    return [top, road, el('p', 'sum-up', !r.clients ? 'За этот период никто не написал впервые.' : `${hiring() ? `Из 100 написавших на линию выходят ${share}.` : `Из 100 написавших покупают ${share}.`}${extra}`)];
   });
   block('tiles', [r, S.currency, S.mode], () => (hiring() ? [] : [
     ['Выручка', money(r.revenue), r.unpriced ? `Без суммы: ${r.unpriced}. Впишите её в заявках.` : versus(r.revenue, old.revenue, money)],
@@ -359,12 +514,17 @@ addEventListener('scroll', () => { $('tip').hidden = true; }, { passive: true })
 
 // ---------- Заявки ----------
 
-async function moveLead(id, stage) { if (await post('leadStage', { id, stage })) await loadTab(); }
+async function moveLead(id, stage) {
+  if (hiring() && ['ready','paid'].includes(stage) && !confirm(stage==='ready'?'Работодатель подтвердил оформление, допуск и время первой смены?':'Водитель действительно вышел на линию?')) return false;
+  if (!await post('leadStage', { id, stage })) return false;
+  await loadTab();
+  return true;
+}
 function stagePick(lead) {
   const pick = el('select');
   for (const s of S.stages) pick.add(new Option(s.name, s.id, false, s.id === lead.status));
   pick.setAttribute('aria-label', t`Этап заявки ${lead.id}`);
-  pick.onchange = () => moveLead(lead.id, pick.value);
+  pick.onchange = async () => { if (!await moveLead(lead.id,pick.value)) pick.value=lead.status; };
   return pick;
 }
 function amountField(lead) {
@@ -378,33 +538,46 @@ function amountField(lead) {
 }
 function drawBoard(data) {
   if (!data || $('board').contains(document.activeElement) && document.activeElement.matches('.amount')) return; // не мешаем вводить сумму
+  const picker = $('boardStage');
+  block('boardStage', [S.stages, data.totals], () => S.stages.map((stage) => new Option(`${stage.name} · ${data.totals.find(t => t.status === stage.id)?.count || 0}`, stage.id, false, picker.value === stage.id)));
+  const highlight = () => [...$('board').children].forEach((c, i) => c.classList.toggle('current', i === picker.selectedIndex));
+  picker.onchange = () => {
+    highlight();
+    const target=$('board').children[picker.selectedIndex];
+    if(target && getComputedStyle($('board')).overflowX==='auto') $('board').scrollLeft=target.offsetLeft-$('board').children[0].offsetLeft;
+  };
   block('board', [data, S.stages, S.currency, S.mode], () => S.stages.map((stage) => {
     const column = el('section', `column ${stage.kind}`), head = el('header'), total = data.totals.find((t) => t.status === stage.id);
     column.setAttribute('aria-label', stage.name);
     head.append(el('b', '', stage.name), el('span', 'dim', total ? `${total.count}${!hiring() && total.sum ? ` · ${money(total.sum)}` : ''}` : '0'));
     column.append(head, ...data.leads.filter((l) => l.status === stage.id).map(leadCard));
-    if (!data.leads.length && stage.id === 'new') column.append(el('p', 'dim empty', t`Когда клиент оставит заявку, она появится здесь.`));
+    if (!data.leads.length && stage.id === 'new') column.append(el('p', 'dim empty', hiring()?'Здесь появятся новые обращения водителей.':'Когда клиент оставит заявку, она появится здесь.'));
     column.ondragover = (e) => { if (dragged) { e.preventDefault(); column.classList.add('over'); } };
     column.ondragleave = (e) => { if (!column.contains(e.relatedTarget)) column.classList.remove('over'); };
     column.ondrop = (e) => { e.preventDefault(); column.classList.remove('over'); if (dragged && dragged.status !== stage.id) moveLead(dragged.id, stage.id); dragged = null; };
     return column;
   }));
+  highlight();
 }
 let dragged = null;
 function leadCard(lead) {
   const card = el('article', 'lead'), top = el('div', 'row dim'), bottom = el('div', 'row foot');
+  if (lead.pending) {
+    card.append(el('span','dim',time(lead.at)),button(lead.name || 'Водитель',()=>goTo(lead.client),'what openChat'),el('p','dim',lead.status==='new'?'Первое обращение':'Анкета в работе'),button('Открыть чат',()=>goTo(lead.client)));
+    return card;
+  }
   card.draggable = true;
   card.ondragstart = (e) => { dragged = lead; e.dataTransfer.setData('text/plain', String(lead.id)); e.dataTransfer.effectAllowed = 'move'; card.classList.add('drag'); };
   card.ondragend = () => { dragged = null; card.classList.remove('drag'); };
-  top.append(el('span', '', `№${lead.id}`), el('span', '', time(lead.at)));
+  top.append(el('span', '', `${lead.client.startsWith('demo-') ? 'Демо · ' : ''}№${lead.id}`), el('span', '', time(lead.at)));
   bottom.append(stagePick(lead), button('Чат', () => goTo(lead.client)));
   if (hiring()) {
     // На карточке только главное: кто, подходит ли и что не так. Вся анкета — в чате.
     const answers = lead.answers || [], trouble = answers.filter((a) => a.fits !== 'yes'), main = answers.slice(0, 2).filter((a) => a.fits === 'yes').map((a) => a.answer).join(' · ');
-    card.append(top, el('b', 'what', lead.name || 'Без имени'), ...(main ? [el('p', '', main)] : []), el('p', 'dim', lead.contact), ...(lead.verdict ? [verdictTag(lead.verdict)] : []), ...trouble.map((a) => el('p', 'dim', `${a.label}: ${a.answer}`)), bottom);
+    card.append(top, button(lead.name || 'Без имени', () => goTo(lead.client), 'what openChat'), ...(main ? [el('p', '', main)] : []), el('p', 'dim', lead.contact), ...(lead.verdict ? [verdictTag(lead.verdict)] : []), ...trouble.map((a) => el('p', 'dim', `${a.label}: ${a.answer}`)), bottom);
     return card;
   }
-  card.append(top, el('p', 'what', lead.items), el('p', 'dim', [lead.name, lead.contact].filter(Boolean).join(' · ')), amountField(lead), bottom);
+  card.append(top, button(lead.items, () => goTo(lead.client), 'what openChat'), el('p', 'dim', [lead.name, lead.contact].filter(Boolean).join(' · ')), amountField(lead), bottom);
   return card;
 }
 // Фото и голосовые открываются из Telegram. Не открылось — остаётся описание или расшифровка.
@@ -412,6 +585,8 @@ function fileView({ kind, name }, src) {
   if (!['voice', 'photo'].includes(kind)) return Object.assign(el('a', 'paper', name || { video: 'Видео', round: 'Видеосообщение', audio: 'Аудиозапись', gif: 'Анимация' }[kind] || 'Файл'), { href: src, download: name || '' });
   const gone = (node) => node.replaceWith(el('span', 'dim gone', kind === 'voice' ? 'Запись недоступна' : 'Фото недоступно'));
   if (kind === 'voice') {
+    const playing = [...document.querySelectorAll('#person audio')].find((a) => a.getAttribute('src') === src);
+    if (playing) return playing; // пришло новое сообщение: запись переносим как есть, иначе она оборвётся
     const audio = Object.assign(el('audio', 'sound'), { controls: true, preload: 'none', src });
     audio.addEventListener('error', () => gone(audio), { once: true });
     return audio;
@@ -423,7 +598,7 @@ function fileView({ kind, name }, src) {
 }
 const VERDICT = { yes: 'Подходит', check: 'Нужно уточнить', no: 'Не подходит' };
 const MARK = { yes: '✓', check: '?', no: '✕' };
-const verdictTag = (v) => el('span', `tag ${v}`, `${MARK[v]} ${VERDICT[v]}`);
+const verdictTag = (v) => el('span', `tag ${v}`, `Оценка ИИ · ${VERDICT[v]}`);
 const formLine = (a) => { const line = el('div'); line.append(el('span', '', a.label), el('p', '', a.answer)); if (a.fits) { const mark = el('span', `tag ${a.fits}`, MARK[a.fits]); mark.title = mark.ariaLabel = VERDICT[a.fits]; mark.role = 'img'; line.append(mark); } if (a.why) line.append(el('span', 'why', a.why)); return line; };
 
 // ---------- Чаты ----------
@@ -431,26 +606,38 @@ const formLine = (a) => { const line = el('div'); line.append(el('span', '', a.l
 // Значки в истории стоят для модели, человеку понятнее слова
 const plain = (text) => text.replace(/^🎤 /gm, 'Голосом: ').replace(/^📷 /gm, 'На фото: ');
 const stageName = (id) => S.stages.find((s) => s.id === id)?.name || '';
+const PEOPLE = 100; // сколько людей показываем сразу и добавляем по кнопке
+let many = PEOPLE, peopleAsked = 0;
+const findPeople = () => { many = PEOPLE; return loadPeople(); };
 async function loadPeople() {
-  const list = (await post('clients', { search: $('search').value }))?.result;
-  if (!list) return;
-  block('filter', only, () => [['all', 'Все'], ['waiting', 'Ждут ответа'], ['paused', 'Отвечаем сами']].map(([id, name]) => { const b = button(name, () => { only = id; loadPeople(); }, ''); b.setAttribute('aria-pressed', only === id); return b; }));
-  const some = list.filter((c) => only === 'all' || c[only]);
-  block('people', [some, person, S.stages, S.mode, S.asks], () => some.length ? some.map((c) => {
-    const name = c.real_name || c.name || (c.username ? `@${c.username}` : t`Клиент`), b = button('', () => openPerson(c.id), '');
+  const mine = ++peopleAsked, found = (await post('clients', { search: $('search').value, only, limit: many }))?.result;
+  if (!found || mine !== peopleAsked) return; // уже ищут другое
+  const { people: some, more } = found;
+  block('filter', only, () => [['all', 'Все'], ['waiting', 'Ждут ответа'], ['paused', 'Отвечаем сами']].map(([id, name]) => { const b = button(name, () => { only = id; findPeople(); }, ''); b.setAttribute('aria-pressed', only === id); return b; }));
+  block('people', [some, more, person, S.stages, S.mode, S.asks], () => some.length ? [...some.map((c) => {
+    const name = c.real_name || c.name || (c.username ? `@${c.username}` : c.business ? 'Чат '+c.ref : t`Клиент`), b = button('', () => openPerson(c.id), '');
     b.setAttribute('aria-current', c.id === person);
-    const [tag, look] = c.waiting ? ['Ждёт ответа', 'check'] : c.paused ? ['Отвечаем сами', ''] : c.stage ? [`${stageName(c.stage)}${c.verdict ? `, ${VERDICT[c.verdict].toLowerCase()}` : ''}`, c.verdict || ''] : hiring() && S.asks ? [`Анкета ${Math.min(c.answered, S.asks)} из ${S.asks}`, ''] : [];
-    b.append(face(name), el('b', '', name), el('span', 'dim', today(c.last_at) ? clock(c.last_at) : date(c.last_at)), el('span', 'dim last', plain(c.last_text || '')), ...(tag ? [el('span', `tag ${look}`, tag)] : []));
+    const [tag, look] = c.waiting ? ['Ждёт ответа', 'check'] : c.paused ? ['Отвечаем сами', ''] : c.stage ? [`${stageName(c.stage)}${c.verdict ? ` · ИИ — ${VERDICT[c.verdict].toLowerCase()}` : ''}`, c.verdict || ''] : hiring() && S.asks ? [`Анкета ${Math.min(c.answered, S.asks)} из ${S.asks}`, ''] : [];
+    b.append(face(name), el('b', '', name), el('span', 'dim', today(c.last_at) ? clock(c.last_at) : date(c.last_at)), el('span', 'dim last', (c.id.startsWith('wa-') ? 'WhatsApp · ' : '')+plain(c.last_text || (c.id.startsWith('wa-') ? 'Рабочий чат' : c.business ? 'Рабочий Telegram' : ''))), ...(tag ? [el('span', `tag ${look}`, tag)] : []));
     return b;
-  }) : [el('p', 'dim empty', $('search').value || only !== 'all' ? 'Никого не нашлось.' : 'Здесь появятся все, кто напишет боту в Telegram.')]);
+  }), ...(more ? [button('Показать ещё', () => { many += PEOPLE; loadPeople(); }, 'more')] : [])] : [el('p', 'dim empty', $('search').value || only !== 'all' ? 'Никого не нашлось.' : hiring()?'Здесь появятся отклики из WhatsApp и Telegram.':'Здесь появятся все, кто напишет боту в Telegram.')]);
 }
-async function openPerson(id) {
-  const c = (await post('client', { id }))?.result;
-  if (!c) { person = null; return; }
+async function openPerson(id, refreshPeople=true) {
   person = id;
-  drawPerson(c);
+  const snapshot=await post('client',{id});
+  const c=snapshot?.result;
+  if (person !== id) return;
+  if (!c) {
+    person = null;
+    $('split').classList.remove('open');
+    $('person').replaceChildren();
+    return;
+  }
   $('split').classList.add('open');
-  loadPeople();
+  shown.personRevision=snapshot.version;
+  shown.windowEnd=c.business && !c.business.manualProblem ? c.business.lastIn+86400000 : 0;
+  drawPerson(c);
+  if (refreshPeople) loadPeople();
 }
 let wide = false; // открыта ли анкета в узком окне
 // Что бот собирается написать сам и почему решил промолчать
@@ -462,29 +649,51 @@ function nextTurn(c) {
       sure('Не писать', async () => { if (await post('remindCancel', { id: r.id })) { shown.person = ''; await openPerson(c.id); } }, 'quiet'));
     return box;
   });
-  if (plans.length || last?.status !== 'skipped' || last.done_at < heard) return plans;
+  if (plans.length || !['skipped','unknown'].includes(last?.status) || last.done_at < heard) return plans;
   const box = el('div');
-  box.append(el('h3', '', 'Решил не напоминать'), el('p', '', last.why));
+  box.append(el('h3', '', last.status==='unknown' ? 'Проверьте доставку' : 'Решил не напоминать'), el('p', '', last.why));
   return [box];
 }
 function drawPerson(c) {
+  if (!c || person !== c.id) return;
   const key = JSON.stringify([c, S.stages, S.mode]);
   if (shown.person === key || $('person').contains(document.activeElement) && document.activeElement.matches('.amount')) return;
   const same = shown.who === c.id, draft = same ? $('say')?.value || '' : '', typing = same && document.activeElement === $('say');
   const opened = same && $('person').querySelector('details')?.open;
+  const cursor = typing ? [$('say').selectionStart, $('say').selectionEnd] : [0, 0], old = same && $('person').querySelector('.log');
+  const reading = old && old.scrollHeight - old.scrollTop - old.clientHeight > 80 ? old.scrollTop : null; // человек листает старое: не сбиваем
   shown.person = key;
   shown.who = c.id;
   const head = el('div', 'head'), name = el('div'), all = el('div');
   const back = button('← Все', () => { person = null; shown.person = ''; $('split').classList.remove('open'); loadPeople(); });
   back.id = 'back';
-  name.append(el('h2', '', c.title), el('p', 'dim', c.blocked ? 'Закрыл чат с ботом, сообщения не дойдут' : c.paused ? 'Отвечаете вы, бот молчит' : 'Отвечает бот'));
+  const biz=c.business, real=!/^(demo|test)-/.test(c.id);
+  const status=c.blocked ? 'Чат закрыт' : c.paused ? 'Ведёте вы' : !c.automation ? 'Общая пауза' :
+    biz && !biz.consent ? 'Ждём согласия на ИИ' : biz?.manualProblem ? 'Автоответы недоступны' : 'Отвечает ИИ';
+  name.append(el('h2','',(real ? '' : 'Демо · ')+c.title),el('p','dim',status+(real ? ' · '+c.ref : '')));
+  if (biz) {
+    const info=biz.manualProblem || (biz.request==='human' && c.paused ? 'Кандидат просит сотрудника' :
+      !biz.consent ? 'Нет согласия на ИИ' : 'Окно ответа до '+time(biz.lastIn+86400000));
+    name.append(el('p','dim businessLine',(biz.channel==='whatsapp'?'WhatsApp · ':'Рабочий Telegram · ')+info));
+  }
   const tools = el('span', 'row push'), more = button(hiring() ? 'Анкета' : 'Заявка', () => { wide = !wide; all.classList.toggle('more', wide); more.setAttribute('aria-expanded', wide); });
   more.id = 'more';
   more.setAttribute('aria-expanded', wide);
   all.classList.toggle('more', wide);
   if (c.phones.length || c.note || c.leads.length || c.profile.length || c.waiting.length) tools.append(more);
-  if (!c.silent && !c.blocked && !c.paused) tools.append(button('Напомнить', async (e) => { e.target.disabled = true; const r = await post('remindNow', { id: c.id }); e.target.disabled = false; if (r) drawPerson(r.result); }));
-  tools.append(button(c.paused ? 'Вернуть бота' : 'Отвечу сам', async () => drawPerson((await post(c.paused ? 'free' : 'take', { id: c.id }))?.result || c), c.paused ? 'small primary' : 'small'));
+  if (real && c.automation && (!biz || biz.consent && !biz.manualProblem) && !c.silent && !c.blocked && !c.paused) tools.append(button('Напомнить сейчас', async (e) => { e.target.disabled = true; const r = await post('remindNow', { id: c.id }); e.target.disabled = false; if (r) drawPerson(r.result); }));
+  const toggle=button(c.paused ? 'Вернуть ИИ' : 'Перехватить', async () => {
+    toggle.disabled=true;
+    const next=await post(c.paused ? 'free' : 'take', { id:c.id });
+    toggle.disabled=false;
+    if (next) drawPerson(next.result);
+  }, c.paused ? 'small primary' : 'small');
+  if (biz && !biz.consent && c.paused) {
+    toggle.disabled=biz.revoked || biz.request==='human';
+    toggle.textContent=biz.revoked ? 'Согласие отозвано' : 'Ждать согласия';
+    toggle.title=biz.request==='human' ? 'Сначала ответьте кандидату' : 'После нового входящего кандидат сможет подтвердить согласие на ИИ';
+  }
+  tools.append(toggle);
   head.append(back, face(c.title), name, tools);
 
   const facts = el('div', 'facts'), fact = (label, text) => { const box = el('div'); box.append(el('h3', '', label), el('p', '', text)); return box; };
@@ -509,36 +718,269 @@ function drawPerson(c) {
     if (m.role !== 'user') box.append(el('span', 'who', m.owner ? m.author || 'Владелец' : 'Бот'));
     (m.files || []).forEach((f, n) => box.append(fileView(f, `/api/file?m=${m.id}&n=${n}`)));
     box.append(m.files?.some((f) => !['voice', 'photo'].includes(f.kind)) ? m.content.split('\n').filter((line) => !line.startsWith('📎')).join('\n') : plain(m.content), el('span', 'at', clock(m.at)));
-    if (m.failed && Date.now() - m.at > 15000) box.append(el('span', 'undelivered', c.blocked ? 'Не доставлено: чат закрыт' : m.owner ? 'Не доставлено' : 'Не доставлено, бот попробует ещё раз'));
+    if (m.cancelled && m.failed) box.append(el('span','undelivered','Отправка отменена'));
+    else if (m.failed && Date.now() - m.at > (biz ? 0 : 15000)) box.append(el('span', 'undelivered', c.blocked ? 'Не доставлено: чат закрыт' : biz ? 'Доставка не подтверждена. Проверьте '+(biz.channel==='whatsapp'?'WhatsApp':'Telegram') : m.owner || m.reminder_id ? 'Не доставлено' : 'Не доставлено, бот попробует ещё раз'));
     log.append(box);
   }
   const form = el('form', 'composer'), input = el('textarea');
   Object.assign(input, { id: 'say', rows: 1, placeholder: c.waiting.length ? t`Ответ на вопрос клиента` : t`Написать клиенту от себя`, value: draft });
   input.setAttribute('aria-label', t`Сообщение клиенту`);
+  if (biz) {
+    input.placeholder='Ваш ответ';
+    if (biz.manualProblem) { input.disabled=true; input.placeholder=biz.channel==='whatsapp'?'Отправка недоступна':'Ответьте в Telegram'; }
+    else if (!c.paused) input.placeholder='Ответить и перехватить';
+  } else if (!c.paused && !c.blocked) input.title = 'После отправки бот продолжит отвечать. Для ручного ведения чата включите паузу.';
   form.append(input, el('button', 'primary', 'Отправить'));
+  if (input.disabled) form.querySelector('button').disabled=true;
   all.append(head, facts, log, form);
   $('person').replaceChildren(all);
   composer(form, input, async (text) => { const r = await post('say', { id: c.id, text }); if (r) drawPerson(r.result); return r; });
-  log.scrollTop = log.scrollHeight;
-  if (typing) { input.focus(); input.setSelectionRange(draft.length, draft.length); }
+  log.scrollTop = reading ?? log.scrollHeight;
+  if (draft) input.oninput();
+  if (typing) { input.focus(); input.setSelectionRange(...cursor); }
 }
 
 // ---------- Бот и настройки ----------
 
-const GROUPS = { vacancy: 'Вакансии', perk: 'Чем привлекаем', ask: 'Анкета', product: 'Товары', rule: 'Условия', answer: 'Готовые ответы', style: 'Как говорит бот', follow: 'Кому напоминать' };
-const HINTS = { vacancy: 'Кто нужен, доход, график, машина', perk: 'Конкретные выгоды: этим бот заинтересовывает', ask: 'Что бот узнаёт у кандидата и какие требования', product: 'Что продаёте, цены, наличие', rule: 'Выплаты, оформление, доставка, возврат', answer: 'Ответы на частые вопросы', style: 'Тон и манера', follow: 'Бот учитывает это, когда решает, писать ли первым' };
+const GROUPS = { vacancy: 'Вакансии', perk: 'Преимущества', ask: 'Анкета', product: 'Товары', rule: 'Условия', answer: 'Готовые ответы', style: 'Как говорит бот', follow: 'Кому напоминать' };
+const HINTS = { vacancy: 'Должность, оплата и график', perk: 'Что предлагает компания', ask: 'Вопросы и требования', product: 'Что продаёте, цены, наличие', rule: 'Правила и договорённости', answer: 'Ответы на частые вопросы', style: 'Тон и манера', follow: 'Когда можно написать первым' };
 const order = Object.keys(GROUPS);
+// На большом экране рядом с чатом видны знания или тест. На телефоне виден один раздел.
+const narrow = matchMedia('(max-width: 1000px)');
+function studioView(view) {
+  const studio = $('studio');
+  const old = studio.dataset.view;
+  if (narrow.matches && view !== 'talk') cancelMedia();
+  studio.dataset.view = view;
+  document.querySelectorAll('.switcher button').forEach((b) => {
+    b.setAttribute('aria-pressed', b.dataset.view === (!narrow.matches && view === 'talk' ? 'book' : view));
+  });
+  if (view === 'try' && old !== view) $('test').scrollTop = $('test').scrollHeight;
+  if (view === 'talk' && old !== view && narrow.matches) $('feed').scrollTop = $('feed').scrollHeight;
+}
+document.querySelectorAll('.switcher button').forEach((b) => { b.onclick = () => studioView(b.dataset.view); });
+narrow.addEventListener('change', () => studioView($('studio').dataset.view));
+function goKnow(kind) {
+  $('knowSearch').value = '';
+  drawKnow();
+  openTab('know');
+  if (kind) $('group-' + kind)?.scrollIntoView({ block: 'start' });
+}
+async function selectConversation(id, match, push = true) {
+  const current = conversations.active();
+  // Повторное нажатие плюса на пустой странице не создаёт стопку одинаковых чатов.
+  if (!id && !opening && current?.id !== 'main' && current?.title === 'Новый чат' &&
+      !current.last_id && !current.pinned && !current.archived && !responding.has(current.id) &&
+      !lesson.value && !material && !mode && $('mediaStatus').dataset.busy !== 'true') {
+    studioView('talk');
+    lesson.focus();
+    return;
+  }
+  const request = ++selection, session = S;
+  opening = true;
+  showError('');
+  $('studio').classList.add('openingChat');
+  try {
+    const next = id ? await ask(statePath(id)) : await ask('chatNew', { expectedMode: session.mode });
+    if (request !== selection || !S || session.me.id !== S.me.id || session.mode !== next.mode) return;
+    if (id && next.chatId !== id) {
+      history.replaceState(null,'',pageHash('teach'));
+      throw Error('Этот чат недоступен в текущем режиме. Выберите другой.');
+    }
+    if (push && next.chatId !== session.chatId) history.pushState(null,'',`#teach/${next.chatId}`);
+    opening = false;
+    render(next);
+    studioView('talk');
+    fitLesson();
+    if (match) await revealMessage(match,request);
+    else if (!id) lesson.focus();
+  } catch (err) {
+    if (request !== selection) return;
+    if (err instanceof Outside) showGate(err.empty); else showError(err.message);
+  } finally {
+    if (request === selection) opening = false;
+    if (!opening) $('studio').classList.remove('openingChat');
+  }
+}
+async function revealMessage(id,request) {
+  const log = $('feed');
+  let match;
+  while (request === selection && !(match = log.querySelector(`[data-turn="${id}"]`))) {
+    const earlier = log.querySelector('.earlier');
+    if (!earlier || earlier.disabled) break;
+    await earlier.onclick();
+    if (earlier.isConnected) break;
+  }
+  if (match && request === selection) {
+    match.scrollIntoView({ block: 'center' });
+    match.classList.add('foundTurn');
+    setTimeout(() => match.classList.remove('foundTurn'),3000);
+  }
+}
+const conversations = conversationPanel({
+  $,el,button,icon,today,date,clock,state: () => S,select: selectConversation,
+  busy: id => responding.has(id),
+  edit: (id,fields) => post('chatEdit',{id,...fields}),
+  search: async query => (await post('chatSearch',{query,partial:true}))?.result,
+});
+function historyPage(items) {
+  const rows = items.map(feedItem);
+  if (items.length === 80) {
+    const earlier = button('Показать предыдущие сообщения', async () => {
+      earlier.disabled = true;
+      const log = $('feed'), older = await post('history', { before: items[0].id, partial:true });
+      earlier.disabled = false;
+      if (!earlier.isConnected || !older) return;
+      const bottom = log.scrollHeight - log.scrollTop;
+      earlier.replaceWith(...historyPage(older.result));
+      log.scrollTop = log.scrollHeight - bottom;
+    }, 'quiet earlier');
+    rows.unshift(earlier);
+  }
+  return rows;
+}
+function drawStudio(s) {
+  studioView($('studio').dataset.view);
+  conversations.render();
+  drawComposer();
+  $('memory').textContent = s.hasKey ? 'DeepSeek · История сохраняется' : 'DeepSeek · Нужен ключ API';
+  $('memory').title = 'Вся переписка хранится в этом чате. В длинных беседах DeepSeek получает последние сообщения и подходящие фрагменты из истории.';
+  $('interview').textContent = s.hasKey ? 'Расспроси меня' : 'Подключить';
+  const feed = s.feed, archived = conversations.active()?.archived;
+  block('feed', [feed, s.hasKey, s.mode, s.chatId, archived], () => {
+    if (feed.length) return historyPage(feed);
+    if (archived) return [el('p','dim empty','В этом чате нет сообщений.')];
+    const hero = el('div', 'welcome');
+    hero.append(icon('know'), el('h2', 'large', 'Соберём базу знаний вместе'),
+      el('p', 'dim', s.hasKey ? 'Расскажите о компании, надиктуйте условия или добавьте документ. Я задам вопросы и предложу записи. В базу попадёт только то, что вы подтвердите.' : 'Подключите DeepSeek, чтобы обсудить условия голосом или текстом и разобрать материалы. Вы сами решите, что сохранить.'),
+      button(s.hasKey ? 'Начать с вопросов' : 'Подключить DeepSeek', () => $('interview').click(), 'primary'),
+      button('Открыть базу знаний', () => goKnow(), 'quiet'));
+    return [hero];
+  });
+  block('outline', [s.rules, s.own, s.mode, s.shop], () => {
+    const head = el('div', 'outlineHead'), list = el('div', 'chapters');
+    const filled = s.own.filter(k => s.rules.some(r => r.kind === k)).length;
+    head.append(el('h2', 'large', 'База знаний'), el('p', 'dim', `Заполнено разделов · ${filled} из ${s.own.length}`));
+    const meter = el('div', 'segments');
+    for (let i = 0; i < s.own.length; i++) meter.append(el('i', i < filled ? 'filled' : ''));
+    head.append(meter);
+    for (const kind of order.filter(k => s.own.includes(k))) {
+      const group = s.rules.filter(r => r.kind === kind), item = button('', () => goKnow(kind), 'chapter');
+      const text = el('div');
+      text.append(el('b', '', GROUPS[kind]), el('p', 'dim', group.at(-1)?.text || HINTS[kind]));
+      item.append(el('span', group.length ? 'has' : '', group.length || '–'), text, icon('arrow'));
+      list.append(item);
+    }
+    const footer = el('div', 'outlineFoot');
+    footer.append(el('p', 'dim', 'В чатах используются только подтверждённые записи.'), button('Открыть базу знаний', () => goKnow(), 'small'));
+    return [head, list, footer];
+  });
+}
+let checkNumber=0;
+function drawService(s) {
+  whatsapp.draw(s.whatsapp);
+  const u=s.service, b=u.channel;
+  $('stepBusiness').hidden=!hiring();
+  $('legacyModes').hidden=hiring();
+  $('passengerRole').hidden=!hiring();
+  $('adHint').textContent=hiring()?'Ссылка открывает рабочий профиль и черновик сообщения. Источник учитывается, если водитель отправит сообщение с меткой и даст согласие.':'Ссылки открывают бота для покупателей.';
+  $('serviceExamples').hidden=!hiring();
+  $('profileState').textContent=accountLabels[b.status];
+  $('profileState').classList.toggle('ok',b.active);
+  $('profileHint').textContent=b.status==='missing' ?
+    'В @BotFather включите Secretary Mode. В Telegram откройте «Настройки → Автоматизация чатов», выберите бота и разрешите ответы только в рабочих чатах.' :
+    b.status==='pending' ? 'Сверьте профиль и укажите условия. Для старта нужны ключ DeepSeek и подтверждённая вакансия.' :
+    b.status==='restricted' || b.status==='disconnected' ? 'Подключите бота в настройках Telegram и дайте право отвечать.' :
+    b.status==='unverified' ? 'Проверка прав не прошла. До восстановления связи автоматические ответы остановлены.' :
+    'CRM отвечает в течение 24 часов после сообщения кандидата. Для обработки в DeepSeek сначала запрашивается согласие.';
+  $('verifyProfile').hidden=!b.code;
+  $('profileLabel').hidden=!b.code;
+  $('profileLabel').textContent=b.code ? [b.username && '@'+b.username, 'ID …'+b.suffix, 'Код '+b.code].filter(Boolean).join(' · ') : '';
+  $('profileActions').hidden=!b.code;
+  $('profileForm').hidden=b.status!=='pending' && !b.confirmed;
+  const profile=[b.code,b.policy].join('/');
+  if (shown.bound!==profile) {
+    shown.bound=profile;
+    $('profilePolicy').value=b.policy || '';
+  }
+  $('profileApprove').textContent=b.confirmed ? 'Обновить условия' : 'Подтвердить аккаунт';
+  $('autoState').textContent=u.automation ? 'Разрешены' : 'На паузе';
+  $('autoState').classList.toggle('ok',u.automation);
+  $('toggleAuto').textContent=u.automation ? 'Остановить автоответы' : 'Включить автоответы';
+  $('toggleAuto').classList.toggle('primary',!u.automation);
+  $('hermesReview').checked=s.hermesReview;
+  $('hermesReviewState').textContent=s.hermesReview?'Разбор разрешён. Отключите переключатель, чтобы закрыть доступ.':'Разбор переписок выключен.';
+  const settings=[u.at,u.zone,u.reports].join('/');
+  if (shown.daily!==settings) {
+    shown.daily=settings;
+    $('dailyAt').value=u.at;
+    $('dailyOn').checked=u.reports;
+    $('dailyAt').disabled=!u.reports;
+  }
+  $('dailyHint').textContent=(u.reports ? 'Сводка запланирована на '+u.at : 'Сводка выключена')+' · '+u.zone;
+  $('watchState').textContent=u.lastWatch ? (Date.now()-u.lastWatch>900000 ? 'Давно нет связи с Hermes. Последняя проверка ' : 'Последняя проверка Hermes ')+time(u.lastWatch) :
+    'Hermes ещё не запускал проверку. Для доставки нужен скрипт recruiter-watch в расписании Hermes.';
+}
+const act=async (id,action,extra={})=>{
+  const b=$(id);
+  b.disabled=true;
+  try { return await post('desk',{action,...extra}); } finally { b.disabled=false; }
+};
+$('verifyProfile').onclick=()=>act('verifyProfile','verify');
+$('profileForm').onsubmit=async e=>{
+  e.preventDefault();
+  const code=S.service.channel.code;
+  if (!confirm('Разрешить ответы с рабочего аккаунта? '+$('profileLabel').textContent)) return;
+  await act('profileApprove','approve',{code,policy:$('profilePolicy').value.trim()});
+};
+$('profileForget').onclick=()=>{
+  const code=S.service.channel.code;
+  if (confirm('Отключить рабочий аккаунт в CRM? Чтобы закрыть доступ к сообщениям, удалите бота и в настройках Telegram.')) return act('profileForget','forget',{code});
+};
+$('toggleAuto').onclick=()=>act('toggleAuto','automation',{on:!S.service.automation});
+$('hermesReview').onchange=async e=>{
+  const input=e.target,on=input.checked;
+  input.disabled=true;
+  try { await post('hermesAccess',{on}); }
+  finally { input.checked=!!S?.hermesReview; input.disabled=false; }
+};
+$('dailyOn').onchange=()=>{ $('dailyAt').disabled=!$('dailyOn').checked; };
+$('dailyForm').onsubmit=async e=>{
+  e.preventDefault();
+  if (await act('dailySave','daily',{on:$('dailyOn').checked,at:$('dailyAt').value})) {
+    $('dailyHint').textContent='Сохранено · '+$('dailyHint').textContent;
+  }
+};
+for (const [id,action,display] of [['serviceHealth','health',showHealth],['serviceQuality','quality',showQuality],['serviceReport','report',showReport],['serviceExamples','examples',showExamples]]) {
+  $(id).onclick=async()=>{
+    if (action==='examples' && !confirm('Проверить три вымышленных диалога через DeepSeek? Запросы расходуют баланс. Сообщения людям не отправляются.')) return;
+    const n=++checkNumber, box=$('serviceResult');
+    box.hidden=false;
+    box.textContent='Проверяю…';
+    const data=await act(id,action);
+    if (n!==checkNumber) return;
+    box.classList.toggle('problem',!data || data.result.ok===false);
+    box.textContent=data ? display(data.result) : 'Не удалось выполнить проверку.';
+  };
+}
+
 function drawOwner(s) {
+  drawService(s);
   drawStart(s);
   for (const [id, on] of [['stepKey', s.hasKey], ['stepBot', s.bot.saved], ['stepDb', s.db.kind === 'supabase']]) {
     $(id).querySelectorAll('.on').forEach((e) => { e.hidden = !on; });
     $(id).querySelectorAll('.off').forEach((e) => { e.hidden = on; });
   }
-  const live = s.bot.username && s.hasKey && !s.bot.error;
+  const setupDone = s.rules.some(r => r.kind === (hiring() ? 'vacancy' : 'product'));
+  const current=overviewStatus(s,setupDone);
+  const live = hiring() ? current.available : s.service.automation && s.bot.username && s.hasKey && !s.bot.error && setupDone;
   $('botState').hidden = false;
   $('botState').classList.toggle('live', Boolean(live));
-  $('botState').textContent = live ? `Бот на связи: @${s.bot.username}` : !s.hasKey ? 'Бот не отвечает: нет ключа DeepSeek' : !s.bot.saved ? 'Бот не подключён к Telegram' : s.bot.error ? 'Бот не отвечает: ошибка Telegram' : 'Бот подключается…';
+  $('botState').textContent = !s.service.automation ? 'Автоответы на паузе' : live && s.service.channel.active ? 'Рабочий Telegram подключён' : live ? `Бот на связи: @${s.bot.username}` : !s.hasKey ? 'Бот не отвечает: нет ключа DeepSeek' : !s.bot.saved ? 'Бот не подключён к Telegram' : s.bot.error ? 'Бот не отвечает: ошибка Telegram' : !setupDone ? t`Нужны данные о товаре. Вопросы получит менеджер.` : 'Бот подключается…';
+  if (hiring() && live && current.wa) $('botState').textContent=current.tg?'WhatsApp и Telegram на связи':s.whatsapp.pilot?'WhatsApp · тестовый режим':'WhatsApp подключён';
+  if (hiring() && !live) $('botState').textContent=!s.service.automation?'Автоответы на паузе':s.service.hold?'Проверьте условия вакансии':!current.ai?'Проверьте DeepSeek':!setupDone?'Добавьте вакансию':s.whatsapp?.mode?'WhatsApp · '+waLabel(s.whatsapp):!s.bot.saved?'Подключите канал связи':!s.service.online?'Нет связи с Telegram':accountLabels[s.service.channel.status];
   $('spent').textContent = `Подключён. Потрачено примерно $${s.spent.toFixed(4)}`;
+  $('storageText').textContent = s.db.kind === 'supabase' ? 'Данные хранятся в Supabase.' : 'Локальная база работает. Supabase можно подключить позже через Hermes или здесь.';
   $('dbName').textContent = `Подключён ${s.db.host}`;
   $('botError').textContent = s.bot.error;
   $('botName').textContent = s.bot.username ? `Подключён @${s.bot.username}` : 'Подключаюсь…';
@@ -561,10 +1003,29 @@ function drawOwner(s) {
 
   $('currencyField').hidden = hiring();
   block('modes', [s.mode, s.modes], () => Object.entries(s.modes).map(([id, name]) => { const b = button(name, async () => { if (id !== S.mode && await post('mode', { mode: id })) loadTab(); }, ''); b.setAttribute('aria-pressed', id === s.mode); return b; }));
-  block('sources', s.sources, () => s.sources.map((x) => {
-    const li = el('li'), name = el('div', 'text', x.name), copy = button('Скопировать ссылку', async () => { try { await navigator.clipboard.writeText(x.link); copy.textContent = 'Скопировано'; setTimeout(() => { copy.textContent = 'Скопировать ссылку'; }, 2000); } catch { getSelection().selectAllChildren(name.lastChild); } });
-    name.append(el('p', 'dim', x.link || 'Ссылка появится после подключения Telegram.'));
-    li.append(name, ...(x.link ? [copy] : []), sure('Удалить', () => post('sourceRemove', { code: x.code })));
+  block('sources', [s.sources,s.mode,s.service.channel.username,s.service.channel.confirmed], () => s.sources.map((x) => {
+    const li=el('li'), name=el('div','text',x.name);
+    li.append(name);
+    for (const [link,uk,wa] of [[x.link,x.linkUk,false],[x.wa,x.waUk,true]]) {
+      if (!link) continue;
+      const targets=uk?[['Русский',link],['Українська',uk]]:[['Скопировать ссылку',link]];
+      const bar=el('div','row');
+      for (const [label,href] of targets) {
+        const copy=button(label,async()=>{
+          try {
+            await navigator.clipboard.writeText(href);
+            copy.textContent='Скопировано';
+            setTimeout(()=>{ copy.textContent=label; },2000);
+          } catch { window.prompt('Скопируйте ссылку',href); }
+        },'small');
+        copy.title='Скопировать ссылку · '+label;
+        bar.append(copy);
+      }
+      if (uk) name.append(el('p','dim',(wa?'WhatsApp · +'+new URL(link).pathname.slice(1):new URL(link).pathname.replace('/','@'))+' · Скопировать ссылку'));
+      name.append(bar);
+    }
+    if (!x.link && !x.wa) name.append(el('p','dim',s.whatsapp?.pilot?'Ссылки WhatsApp появятся после выхода из тестового режима.':hiring()?s.service.channel.confirmed && !s.service.channel.username?'Укажите публичное имя рабочего профиля в Telegram и обновите права.':'Для публикации проверьте вакансию и включите рабочий профиль.':'Ссылка появится после подключения Telegram.'));
+    li.append(sure('Удалить', () => post('sourceRemove', { code: x.code })));
     return li;
   }));
   block('users', [s.users, s.me.id], () => s.users.map((u) => {
@@ -579,13 +1040,13 @@ function drawOwner(s) {
     Object.assign(name, { value: stage.name, maxLength: 30 });
     name.setAttribute('aria-label', `Название этапа ${stage.name}`);
     name.onchange = async () => { if (!await post('stageRename', { id: stage.id, name: name.value })) name.value = stage.name; };
-    li.append(name, el('span', 'dim', { open: 'в работе', won: hiring() ? 'вышел на работу' : 'деньги получены', lost: 'отказ' }[stage.kind]));
-    if (!['new', 'paid', 'lost'].includes(stage.id)) li.append(sure('Удалить', () => post('stageRemove', { id: stage.id })));
+    li.append(name, el('span', 'dim', { open: 'в работе', won: hiring() ? 'вышел на линию' : 'деньги получены', lost: 'отказ' }[stage.kind]));
+    if (!['new', 'paid', 'lost','ready','form','interested'].includes(stage.id)) li.append(sure('Удалить', () => post('stageRemove', { id: stage.id })));
     return li;
   }));
 
   $('demoRules').hidden = !s.rules.some((r) => r.demo);
-  block('feed', [s.feed, s.mode], ([feed]) => feed.length ? feed.map(feedItem) : [el('p', 'dim empty', `Например: ${hiring() ? '«Нужен водитель фуры, 130 000 сом», «Ремонт машины за наш счёт», «Берём со стажем от 3 лет» или текст вакансии целиком' : '«Доставка бесплатная от $100», «Часы подорожали до $95» или целый прайс-лист'}. Бот покажет, что понял, и запомнит после вашего «да». Не знаете, с чего начать, — нажмите «Расспроси меня»: он сам задаст вопросы и соберёт базу знаний.`)]);
+  drawStudio(s);
   block('test', [s.test, s.mode], ([test]) => test.length ? test.map((m) => {
     const box = el('div', `msg${m.role === 'user' ? ' mine' : ''}`, plain(m.content));
     if (m.role === 'assistant' && !m.owner) {
@@ -594,7 +1055,7 @@ function drawOwner(s) {
       box.append(row);
     }
     return box;
-  }) : [el('p', 'dim empty', `${hiring() ? 'Напишите как водитель: «Ищу работу на фуре».' : 'Спросите про товар, доставку, скидку.'} Попробуйте и то, чего бот не знает: вопрос придёт в «Обучение».`)]);
+  }) : [el('p', 'dim empty', `${hiring() ? 'Попробуйте «Какой график у водителей автобуса?» или «Які умови роботи?»' : 'Спросите про товар, доставку, скидку.'} Попробуйте и то, чего бот не знает: вопрос придёт в «Обучение».`)]);
   $('nudge').hidden = !s.test.length;
   drawKnow();
   drawFollow();
@@ -603,28 +1064,76 @@ function drawOwner(s) {
 // Сообщение из обучения: предложение с кнопками, вопрос от кандидата или просто ответ
 function feedItem(m) {
   const box = el('div', `msg${m.author === 'owner' ? ' mine' : ''}`, m.text), row = el('div', 'row'), only = (op) => m.changes?.every((c) => c.op === op);
-  if (m.waiting && m.proposal) row.append(button(only('write') ? 'Отправить' : only('quiet') ? 'Да' : 'Запомнить', () => post('decide', { id: m.proposal, ok: true }), 'small primary'), button('Не надо', () => post('decide', { id: m.proposal, ok: false })));
-  if (m.waiting && m.question) row.append(button(t`Ответить клиенту`, () => { setMode({ action: 'answer', id: m.question, title: t`Ответ уйдёт клиенту слово в слово` }); if (tab !== 'teach') openTab('teach'); }, 'small primary'));
+  box.dataset.turn = m.id;
+  if (m.proposal && !m.waiting) {
+    box.textContent = m.text.replace(/\n\n(Запомнить|Отправить|Верно)\?$/, '');
+    box.append(el('div', 'closed', 'Предложение закрыто'));
+  }
+  if (m.at) box.append(el('span', 'at', today(m.at) ? clock(m.at) : time(m.at)));
+  if (m.waiting && m.proposal) box.classList.add('proposed');
+  if (m.waiting && m.proposal) row.append(button(m.changes?.some(c => c.op === 'write') ? 'Подтвердить отправку' : only('quiet') ? 'Да' : 'Запомнить', () => post('decide', { id: m.proposal, ok: true }), 'small primary'), button('Не надо', () => post('decide', { id: m.proposal, ok: false })));
+  if (m.waiting && m.proposal && m.changes?.every(c => ['add', 'update', 'shop'].includes(c.op))) {
+    row.append(button('Проверить и изменить', () => reviewProposal(m)));
+  }
+  if (m.waiting && m.question) row.append(button(t`Ответить клиенту`, () => setMode({ action: 'answer', id: m.question, title: m.client?.startsWith('test-') ? 'Ответ в тестовый чат' : t`Ответ уйдёт клиенту слово в слово` }), 'small primary'));
   if (m.client && m.author !== 'owner' && !m.client.startsWith('test')) row.append(button('Открыть чат', () => goTo(m.client)));
   if (row.childNodes.length) box.append(row);
   return box;
 }
 
+// Можно исправить текст или сохранить только выбранные пункты, не отправляя их модели повторно.
+function reviewProposal(m) {
+  const review = $('review'), form = $('reviewForm'), save = $('reviewSave');
+  const rows = m.changes.map(c => {
+    const row = el('div', 'reviewRow'), title = el('label', 'check'), check = el('input'), input = el('textarea');
+    const name = c.op === 'shop' ? 'Название' : GROUPS[c.kind] || 'Запись';
+    Object.assign(check, { type: 'checkbox', checked: true });
+    Object.assign(input, { value: c.text, rows: 2, maxLength: c.op === 'shop' ? 100 : 1500, required: true });
+    input.setAttribute('aria-label', name);
+    title.append(check, name);
+    row.append(title);
+    if (c.previous) row.append(el('p', 'dim', 'Сейчас в базе · ' + c.previous));
+    row.append(input);
+    check.onchange = () => { input.disabled = !check.checked; update(); };
+    return { row, input, check };
+  });
+  const update = () => {
+    const count = rows.filter(r => r.check.checked).length;
+    save.disabled = !count;
+    save.textContent = `Сохранить · ${count}`;
+  };
+  $('reviewRows').replaceChildren(...rows.map(r => r.row));
+  $('reviewError').textContent = '';
+  update();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    const edits = rows.map(({ check, input }) => check.checked ? input.value : null);
+    if (await post('decide', { id: m.proposal, ok: true, edits })) review.close();
+    else $('reviewError').textContent = $('error').textContent;
+    update();
+  };
+  review.showModal();
+}
+$('reviewCancel').onclick = () => $('review').close();
+$('review').onclose = () => { $('reviewRows').replaceChildren(); $('reviewForm').onsubmit = null; };
+
 // Строка «скажите словами»: та же учёба, но ответ бота виден прямо здесь.
-const bars = [...document.querySelectorAll('.ask')].map((form, i) => ({ form, box: form.nextElementSibling, id: `answer${i}`, since: 0 }));
+const bars = [...document.querySelectorAll('.ask')].map((form, i) => ({ form, box: form.nextElementSibling, id: `answer${i}`, since: null }));
 for (const bar of bars) {
   bar.box.id = bar.id;
   composer(bar.form, bar.form.querySelector('textarea'), async (text) => {
-    const before = S.feed.at(-1)?.id || 0, ok = await post('teach', { text });
-    if (ok) { for (const other of bars) other.since = 0; bar.since = before; drawAnswers(); }
+    const before = S.feed.at(-1)?.id || 0, chat = S.chatId, ok = await post('teach', { text });
+    if (ok && S.chatId === chat) { for (const other of bars) other.since = null; bar.since = before; drawAnswers(); }
     return ok;
   });
 }
 function drawAnswers() {
   for (const bar of bars) {
-    const last = bar.since ? S.feed.filter((m) => m.id > bar.since && m.author === 'bot' && !m.client && !m.lead).at(-1) : null;
+    const last = bar.since != null ? S.feed.filter((m) => m.id > bar.since && m.author === 'bot' && !m.client && !m.lead).at(-1) : null;
     bar.box.hidden = !last;
-    block(bar.id, last, () => (last ? [feedItem(last), button('Закрыть', () => { bar.since = 0; drawAnswers(); }, 'quiet')] : []));
+    block(bar.id, last, () => (last ? [feedItem(last), button('Закрыть', () => { bar.since = null; drawAnswers(); }, 'quiet')] : []));
   }
 }
 
@@ -681,17 +1190,36 @@ $('knowSearch').oninput = () => drawKnow();
 // ---------- Напоминания ----------
 
 let draft = null; // план, который ещё не сохранили
-const soonTime = (ms) => { const day = new Date(ms).toDateString(), soon = new Date(Date.now() + 86400000).toDateString(); return ms <= Date.now() ? 'сейчас' : `${today(ms) ? 'сегодня' : day === soon ? 'завтра' : date(ms)} ${clock(ms)}`; };
+const soonTime = (ms) => {
+  if (ms<=Date.now()) return 'сейчас';
+  const zone=S.settings?.zone;
+  if (zone && zone!==Intl.DateTimeFormat().resolvedOptions().timeZone) {
+    return new Intl.DateTimeFormat('ru',{timeZone:zone,day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(ms);
+  }
+  const day=new Date(ms).toDateString(),soon=new Date(Date.now()+86400000).toDateString();
+  return `${today(ms) ? 'сегодня' : day===soon ? 'завтра' : date(ms)} ${clock(ms)}`;
+};
 const turnName = (r) => (r.kind === 'asked' ? 'человек сам попросил' : r.kind === 'owner' || r.step < 0 ? 'по вашей просьбе' : `напоминание ${r.step + 1}`);
 function drawFollow() {
   const { nudges, remind, dayFrom, dayTo } = S.settings;
   $('remindOn').checked = remind;
-  $('remindText').textContent = remind ? 'Включены' : 'Выключены';
+  $('remindText').textContent = remind ? 'План включён' : 'План выключен';
+  $('callbackPanel').hidden=!hiring();
+  if (hiring()) {
+    const {lastWatch,automation}=S.service;
+    const stale=!lastWatch || Date.now()-lastWatch>900000;
+    $('callbackWatch').textContent=!automation ? 'Автоматизация на паузе' : !lastWatch ? 'Hermes ещё не запускал проверку' :
+      stale ? 'Проверьте расписание Hermes' : 'Проверка Hermes · '+clock(lastWatch);
+    $('callbackWatch').classList.toggle('warning',!automation || stale);
+    $('callbackHint').textContent=remind ?
+      'Если кандидат не вернулся, Hermes напомнит вам через 2 и 7 дней. После звонка нажмите «Связался», чтобы закрыть задачу.' :
+      'План выключен. Здесь остаются отдельные договорённости с кандидатами.';
+  }
   $('plan').classList.toggle('off', !remind);
-  block('plan', [nudges, draft, dayFrom, dayTo, S.mode], () => {
+  block('plan', [nudges, draft, dayFrom, dayTo, S.mode, S.settings.zone], () => {
     const steps = draft || nudges, stops = el('div', 'stops'), change = (next) => { draft = next; drawFollow(); };
     const first = el('div', 'stop start_');
-    first.append(el('b', '', 'Замолчал'), el('p', '', t`Клиент начал разговор и пропал`));
+    first.append(el('b', '', hiring() ? 'Начало отсчёта' : 'Замолчал'), el('p', '', hiring() ? 'Последнее сообщение кандидата' : 'Клиент начал разговор и пропал'));
     stops.append(first, ...steps.map((step, i) => {
       const stop = el('div', 'stop'), when = el('div', 'when'), count = el('input'), unit = el('select'), theme = el('input', 'theme'), days = step.hours % 24 === 0, set = (row) => change(steps.map((x, n) => (n === i ? { ...x, ...row } : x)));
       Object.assign(count, { type: 'number', min: 1, max: days ? 30 : 720, value: days ? step.hours / 24 : step.hours });
@@ -701,7 +1229,8 @@ function drawFollow() {
       unit.add(new Option(days ? word : 'дней', 24, false, days));
       unit.setAttribute('aria-label', 'Часы или дни');
       count.onchange = unit.onchange = () => set({ hours: Math.min(720, Math.max(1, Math.round(Number(count.value)) || 1) * Number(unit.value)) });
-      Object.assign(theme, { value: step.about, maxLength: 200, placeholder: 'Повод бот найдёт сам', title: step.about });
+      const purpose=hiring() && ({2:'Предложить помощь',8:'Разобрать сомнение',20:'Следующий шаг'})[step.hours] || 'Повод по переписке';
+      Object.assign(theme, { value: step.about, maxLength: 200, placeholder: purpose, title: step.about || purpose });
       theme.setAttribute('aria-label', `Напоминание ${i + 1}: о чём`);
       theme.onchange = () => set({ about: theme.value.trim() });
       when.append('через', count, unit);
@@ -709,20 +1238,61 @@ function drawFollow() {
       return stop;
     }));
     const add = el('div', 'stop add');
-    if (steps.length < 5) add.append(button('Ещё напоминание', () => change([...steps, { hours: Math.min(720, steps.at(-1).hours + (steps.at(-1).hours < 24 ? 24 - steps.at(-1).hours : 72)), about: '' }]), 'small'), el('p', '', 'До пяти, дальше бот не беспокоит'));
+    if (steps.length < 5) add.append(button('Ещё напоминание', () => change([...steps, { hours: Math.min(720, steps.at(-1).hours + (steps.at(-1).hours < 24 ? 24 - steps.at(-1).hours : 72)), about: '' }]), 'small'), el('p', '', hiring() ? `Не больше ${steps.length} за неделю` : 'До пяти, дальше бот не беспокоит'));
     else add.append(el('b', '', 'Всё'), el('p', '', 'Дальше бот не беспокоит'));
     stops.append(add);
     const foot = el('div', 'foot'), row = el('div', 'row');
-    foot.append(el('p', 'how', t`Перед каждым сообщением бот перечитывает разговор и сам решает, писать ли. Промолчит, если человек отказался, просил не писать или уже оставил заявку. Назвали срок — подождёт его. Пишет с ${dayFrom} до ${dayTo} часов.`));
+    if (hiring()) {
+      foot.append(el('p','how',`Напоминания с ${dayFrom}:00 до ${dayTo}:00 (${S.settings.zone}). Утром пропущенные шаги объединяются. В WhatsApp и рабочем Telegram через 24 часа окно ответа закрывается.`));
+      if (steps.some(x=>x.hours>=24)) foot.append(el('p','late','Шаги от 24 часов недоступны для рабочего аккаунта. Они сработают только в обычном боте.'));
+    } else foot.append(el('p', 'how', t`Перед каждым сообщением бот перечитывает разговор и сам решает, писать ли. Промолчит, если человек отказался, просил не писать или уже оставил заявку. Назвали срок — подождёт его. Пишет с ${dayFrom} до ${dayTo} часов.`));
     if (draft) { row.append(button('Сохранить план', async () => { if (await post('plan', { on: true, steps: draft })) { draft = null; drawFollow(); loadTab(); } }, 'primary'), button('Отмена', () => change(null), '')); foot.append(row); }
-    return [stops, foot];
+    return hiring() ? [el('h2','','Сообщения кандидату'),stops,foot] : [stops, foot];
   });
   block('wishes', [S.rules.filter((r) => r.kind === 'follow'), S.mode], ([list]) => (list.length ? list.map((r) => { const li = el('li'); li.append(el('span', 'text', r.text), sure('Удалить', () => post('removeRule', { id: r.id }), 'quiet')); return li; })
-    : [el('li', 'dim', hiring() ? 'Пока нет. Например: «Таксистам напоминай чаще», «По воскресеньям не пиши».' : 'Пока нет. Например: «Если спрашивали про часы, напоминай чаще», «По воскресеньям не пиши».')]));
+    : [el('li', 'dim', hiring() ? 'Пока нет. Например, «Не повторяй вопрос про документы» или «Не предлагай созвон дважды».' : 'Пока нет. Например: «Если спрашивали про часы, напоминай чаще», «По воскресеньям не пиши».')]));
 }
-$('remindOn').onchange = async () => { await post('plan', { on: $('remindOn').checked }); drawFollow(); loadTab(); };
+$('remindOn').onchange = async () => {
+  const on=$('remindOn').checked;
+  if (!on && hiring() && !confirm('Остановить план? Запланированные сообщения и задачи на 2-й и 7-й день отменятся. Личные договорённости сохранятся.')) {
+    $('remindOn').checked=true;
+    return;
+  }
+  await post('plan',{on});
+  drawFollow();
+  loadTab();
+};
+function drawCallbacks(tasks) {
+  if (!hiring()) return;
+  const due=tasks.filter(r=>r.phase>0).length;
+  $('callbackCount').textContent=due ? 'Пора связаться · '+due : tasks.length ? 'Запланировано · '+tasks.length : 'Нет открытых задач';
+  $('callbackCount').classList.toggle('active',due>0);
+  block('callbacks',[tasks,S.settings.zone],()=>{
+    const zone=new Intl.DateTimeFormat('ru',{timeZone:S.settings.zone,day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+    return tasks.map(r=>{
+      const li=el('li'), who=el('div','task-name'), info=el('div','task-info'), tools=el('div','row');
+      const exact=r.reason==='requested', stage=exact ? 'По договорённости' : r.phase===7 ? '7 дней' : '2 дня';
+      const when=r.phase===7 ? r.finalAt : r.firstAt;
+      const next=!exact && r.phase!==7 ? ' · повтор '+zone.format(r.finalAt) : '';
+      const status=r.phase ? (r.notified===r.phase ? 'Передано Hermes' : 'Пора связаться') : 'Запланировано';
+      who.append(el('b','',r.title),el('span','dim',r.ref));
+      const label=el('b',r.phase ? 'due' : '',status+' · '+(!r.phase && !exact ? '2 и 7 дней' : stage));
+      info.append(label,el('span','dim',zone.format(when)+next));
+      if (r.phase) info.append(el('p','',callbackReason(r.reason,r.phase)));
+      const close=sure('Связался',async()=>{
+        if (await post('desk',{action:'contacted',ref:r.ref,anchor:r.anchor})) await loadTab();
+      },'small');
+      close.title='Закроет задачу и отменит оставшиеся автоматические сообщения. Кандидату ничего не отправится.';
+      tools.append(button('Чат',()=>goTo(r.client),'quiet'),close);
+      li.append(who,info,tools);
+      return li;
+    });
+  });
+}
 function drawTurns(data) {
   if (!data) return;
+  drawCallbacks(data.tasks || []);
+  shown.turnsAt=Date.now();
   const { soon, past, score } = data, none = (text) => [el('li', 'dim empty', text)];
   $('score').textContent = score.written ? `За 30 дней напомнил: ${score.written}, ответили: ${score.replied}` : '';
   const line = (at, r, text, tag, look, tools) => {
@@ -732,9 +1302,9 @@ function drawTurns(data) {
     li.append(el('span', 'at', at), name, row, el('p', 'dim about', text));
     return li;
   };
-  block('soon', [soon, S.settings.remind, S.mode], () => (soon.length ? soon.map((r) => line(soonTime(r.due), r, r.why ? `${r.about}. Отложил: ${r.why}` : r.about, turnName(r), '', [sure('Не писать', async () => { if (await post('remindCancel', { id: r.id })) loadTab(); }, 'quiet')]))
+  block('soon', [soon, S.settings.remind, S.mode, S.settings.zone], () => (soon.length ? soon.map((r) => line(soonTime(r.due), r, r.why ? `${r.about}. Отложил: ${r.why}` : r.about, turnName(r), '', [sure(hiring() && r.kind==='nudge' && r.step>=0 ? 'Снять план' : 'Не писать', async () => { if (await post('remindCancel', { id: r.id })) loadTab(); }, 'quiet')]))
     : none(S.settings.remind ? 'Сейчас некому. Здесь появятся те, кто начал разговор и замолчал.' : 'Напоминания выключены.')));
-  block('past', [past, S.mode], () => (past.length ? past.map((r) => line(`${today(r.done_at) ? 'сегодня' : date(r.done_at)} ${clock(r.done_at)}`, r, r.status === 'skipped' ? r.why : r.about, ...(r.status === 'skipped' ? ['Не стал писать', 'check'] : r.replied ? ['Есть ответ', 'yes'] : ['Пока молчит', '']), []))
+  block('past', [past, S.mode], () => (past.length ? past.map((r) => line(`${today(r.done_at) ? 'сегодня' : date(r.done_at)} ${clock(r.done_at)}`, r, ['skipped','unknown'].includes(r.status) ? r.why : r.about, ...(r.status === 'unknown' ? ['Проверьте доставку', 'check'] : r.status === 'failed' ? ['Не доставлено', 'no'] : r.status === 'skipped' ? ['Не стал писать', 'check'] : r.replied ? ['Есть ответ', 'yes'] : ['Пока молчит', '']), []))
     : none('Пока ничего. Здесь видно, кому бот написал, кто ответил и кому он решил не писать.')));
 }
 // Удаление только со второго нажатия
@@ -756,40 +1326,36 @@ function showInvite(link) {
 // ---------- Формы ----------
 
 function composer(form, input, send) {
-  const submit = form.querySelector('button');
+  const submit = form.querySelector('button:not([type=button])'), label = submit.textContent;
   const fit = () => { input.style.height = ''; input.style.height = `${input.scrollHeight + 2}px`; };
   input.oninput = fit;
   input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } };
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const text = input.value.trim();
+    const text = input.value.trim(), at = S;
     if (!text || submit.disabled) return;
     submit.disabled = true;
     submit.textContent = 'Минуту…';
     input.value = '';
     fit();
-    if (!await send(text)) { input.value ||= text; fit(); }
+    if (!await send(text) && S?.mode === at.mode && S.me.id === at.me.id) input.value ||= text;
+    fit();
     submit.disabled = false;
-    submit.textContent = 'Отправить';
+    submit.textContent = label;
   };
 }
-composer($('teachForm'), $('lesson'), async (text) => {
-  const now = mode, ok = await post(now?.action || 'teach', { id: now?.id, text });
-  if (ok && mode === now) setMode(null);
-  return ok;
-});
 composer($('testForm'), $('client'), (text) => post('test', { text }));
 
 document.querySelectorAll('form[data-action]').forEach((form) => {
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const send = form.querySelector('button'), title = send.textContent, { action } = form.dataset;
+    const send = form.querySelector('button:not([type=button])'), title = send.textContent, { action } = form.dataset;
     send.disabled = true;
     const body = Object.fromEntries(new FormData(form));
     if (form.id === 'settings') body.photos = form.elements.photos.checked;
     const done = await post(action, body);
     const both = action === 'database' && done?.result === 'both';
-    if (action === 'database') $('dbBoth').hidden = !both;
+    if (action === 'database') { $('dbBoth').hidden = !both; $('dbResult').textContent = ''; }
     if (done && !both && form.id !== 'settings') form.reset();
     if (done && action === 'invite') showInvite(done.result);
     if (done && ['settings', 'domain'].includes(action)) { send.textContent = 'Сохранено'; setTimeout(() => { send.textContent = title; }, 2000); }
@@ -797,6 +1363,15 @@ document.querySelectorAll('form[data-action]').forEach((form) => {
   };
 });
 document.querySelectorAll('[data-do]').forEach((b) => { b.onclick = async () => { b.disabled = true; if (await post(b.dataset.do)) await loadTab(); b.disabled = false; }; });
+$('dbCheck').onclick = async () => {
+  const form = document.querySelector('form[data-action="database"]');
+  $('dbCheck').disabled = true;
+  $('dbResult').textContent = 'Проверяю доступ…';
+  const res = await post('database', { ...Object.fromEntries(new FormData(form)), check: true });
+  $('dbResult').textContent = res?.result === 'empty' ? 'Доступ есть. База пустая, можно переносить.' : res?.result === 'both' ? 'В базе уже есть данные CRM. Автоматический перенос остановлен.' : '';
+  $('dbCheck').disabled = false;
+};
+document.querySelector('form[data-action="database"]').oninput = () => { $('dbBoth').hidden = true; $('dbResult').textContent = ''; };
 $('dbTheirs').onclick = async (e) => {
   const form = document.querySelector('form[data-action="database"]');
   e.target.disabled = true;
@@ -804,35 +1379,156 @@ $('dbTheirs').onclick = async (e) => {
   e.target.disabled = false;
 };
 $('dbStay').onclick = () => { $('dbBoth').hidden = true; document.querySelector('form[data-action="database"]').reset(); };
-$('interview').onclick = async (e) => {
-  setMode(null);
-  e.target.disabled = true;
-  await post('teach', { text: 'Расспроси меня и собери базу знаний.' });
-  e.target.disabled = false;
-};
+$('interview').onclick = () => sendLesson('Расспроси меня и собери базу знаний.');
 $('nudge').onclick = async () => { $('nudge').disabled = true; await post('remindNow', { id: 'test-web' }); $('nudge').disabled = false; };
 $('modeOff').onclick = () => setMode(null);
 let typingTimer;
-$('search').oninput = () => { clearTimeout(typingTimer); typingTimer = setTimeout(loadPeople, 300); };
+$('search').oninput = () => { clearTimeout(typingTimer); typingTimer = setTimeout(findPeople, 300); };
+
+// Предпросмотр отделён от отправки, а отправка от записи в базу.
+let material = null;
+for (const id of ['mic','attach','sendLesson']) $(id).append(icon(id));
+function setMaterial(draft) { material = draft; $('sourceNote').hidden = !draft; }
+const preview = $('preview'), lesson = $('lesson'), extracted = $('materialText');
+function fitLesson() {
+  lesson.style.height = '';
+  if (lesson.offsetWidth) lesson.style.height = `${lesson.scrollHeight + 2}px`;
+}
+function drawComposer() {
+  const busy = responding.has(S.chatId), media = $('mediaStatus').dataset.busy === 'true';
+  const readOnly = busy || conversations.active()?.archived;
+  lesson.readOnly = readOnly;
+  $('answering').hidden = !busy;
+  $('sendLesson').disabled = readOnly;
+  $('interview').hidden = Boolean(mode);
+  $('interview').disabled = readOnly || media;
+  $('attach').disabled = readOnly || media;
+  $('mic').disabled = readOnly || !S.hasKey || (media && !$('mic').classList.contains('recording'));
+}
+async function sendLesson(prompt) {
+  const text = prompt || lesson.value.trim();
+  if (!text || opening || lesson.readOnly || responding.has(S.chatId) || $('mediaStatus').dataset.busy === 'true') return;
+  if (!S.hasKey && !mode) return setupStep('stepKey');
+  const now = mode, attached = material, { chatId, mode: scope, me } = S;
+  if (now?.action === 'answer' && !S.feed.some(m => m.question === now.id && m.client?.startsWith('test-')) &&
+      !confirm(t`Отправить сообщение клиенту?\n\n${text}`)) return;
+  if (prompt && (mode || material || lesson.value.trim())) return showError('Завершите сообщение или начните новый чат для интервью.');
+  responding.add(chatId);
+  drawComposer();
+  conversations.render();
+  const ok = await post(now?.action || 'teach', { id: now?.id, text, material: Boolean(attached) });
+  if (!S || S.me.id !== me.id || S.mode !== scope) return;
+  responding.delete(chatId);
+  if (ok) chatDrafts.delete(chatId);
+  if (chatId === S.chatId) {
+    if (ok) {
+      if (!prompt) lesson.value = '';
+      setMaterial(null); setMode(null); fitLesson();
+    }
+    drawComposer();
+  } else if (ok) refresh();
+  conversations.render();
+}
+lesson.oninput = fitLesson;
+lesson.onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault(); $('teachForm').requestSubmit();
+  }
+};
+$('teachForm').onsubmit = e => { e.preventDefault(); sendLesson(); };
+const countChars = () => {
+  const n = extracted.value.trim().length + lesson.value.trim().length + (lesson.value.trim() ? 2 : 0);
+  $('chars').textContent = `${number(n)} / 20 000`;
+  $('useMaterial').disabled = !extracted.value.trim() || n > 20000;
+  $('chars').classList.toggle('error', n > 20000);
+};
+const cancelMedia = materials($, (text, name, voice) => {
+  if (mode || tab !== 'teach') return;
+  extracted.value = text;
+  $('fileName').textContent = name;
+  $('previewTitle').textContent = voice ? 'Проверьте расшифровку' : 'Проверьте текст';
+  preview.dataset.voice = String(voice);
+  countChars();
+  preview.showModal();
+}, () => S?.hasKey);
+extracted.oninput = countChars;
+$('cancelPreview').onclick = () => preview.close();
+preview.onclose = () => { extracted.value = ''; $('fileName').textContent = ''; };
+$('previewForm').onsubmit = (event) => {
+  event.preventDefault();
+  if ($('useMaterial').disabled || mode || lesson.readOnly) return;
+  if (preview.dataset.voice !== 'true' && !material) setMaterial({ before: lesson.value });
+  lesson.value = [lesson.value.trim(), extracted.value.trim()].filter(Boolean).join('\n\n');
+  preview.close();
+  lesson.oninput();
+  lesson.focus();
+  lesson.setSelectionRange(lesson.value.length, lesson.value.length);
+  lesson.scrollTop = lesson.scrollHeight;
+};
+$('discard').onclick = () => {
+  lesson.value = material?.before || '';
+  setMaterial(null);
+  lesson.oninput();
+};
+lesson.addEventListener('input', () => { if (!lesson.value.trim()) setMaterial(null); });
+function clearWorkspace() {
+  whatsapp.reset();
+  checkNumber++;
+  $('serviceResult').hidden=true;
+  $('serviceResult').textContent=$('profilePolicy').value='';
+  selection++; opening = false; chatDrafts.clear(); responding.clear(); conversations.reset();
+  cancelMedia(); preview.close(); $('review').close();
+  setMaterial(null); setMode(null); studioView('talk');
+  person = null; only = 'all'; editing = false; draft = null; dragged = null;
+  peopleAsked++; asked++;
+  for (const id of ['lesson','client','search','knowAsk','knowSearch','followAsk']) $(id).value = '';
+  for (const id of ['person','people','feed','rules','outline','test','board','soon','past']) $(id).replaceChildren();
+  $('split').classList.remove('open');
+  for (const bar of bars) { bar.since = null; bar.box.replaceChildren(); }
+  for (const key of Object.keys(shown)) delete shown[key];
+}
 
 // ---------- Обновление ----------
 
 let lost = false;
 async function refresh() {
-  if (invite || document.hidden && S) return;
+  if (opening || invite || document.hidden && S) return;
   try {
-    const before = S?.version, s = await ask('state');
+    const before = S?.version, active = S?.chatId, request = selection;
+    const linked = chatFromHash(), prior = S;
+    let s = await ask(statePath(active || linked,prior?.chatRevision));
+    if (s.chatRevision && s.chatRevision === prior?.chatRevision && !s.feed) {
+      s.chats = prior.chats;
+      s.feed = prior.feed;
+    }
+    if (s.chats && ((!S && !chatFromHash()) || (S && s.mode !== S.mode))) {
+      const wanted = preferredChat(s);
+      if (wanted && wanted !== s.chatId) s = await ask(statePath(wanted));
+    }
+    if (opening || request !== selection || active !== S?.chatId) return;
     if (lost) { lost = false; showError(''); }
     const known = Boolean(S);
+    if (known && S.version !== before && s.version < S.version) return;
     render(s);
-    if (known && before !== s.version && !dragged) await loadTab();
+    if (!known && linked && s.chats && s.chatId !== linked) showError('Чат по ссылке недоступен в текущем режиме. Открыт общий чат.');
+    // В списке чатов и открытой карточке версии обновляются независимо.
+    // Ответ соседнего запроса не должен скрыть перехват через телефон или Hermes.
+    const staleChat=tab==='clients' && person && (shown.personRevision!==s.version ||
+      (shown.windowEnd && Date.now()>=shown.windowEnd));
+    const stalePlan=tab==='follow' && Date.now()-(shown.turnsAt || 0)>60000;
+    if (S && known && (before!==s.version || staleChat || stalePlan) && !dragged) await loadTab();
   } catch (err) {
     if (err instanceof Outside) { showGate(err.empty); if (lost) { lost = false; gateError(''); } } else if (S) { lost = true; showError(err.message); } else { showGate(); gateError(err.message); lost = true; }
   }
 }
 addEventListener('hashchange', () => {
-  const token = location.hash.match(/^#invite=([\w-]+)$/)?.[1], page = location.hash.slice(1);
-  if (token) openInvite(token); else if (S && Object.hasOwn(PAGES[S.me.role], page) && page !== tab) openTab(page);
+  const token = location.hash.match(/^#invite=([\w-]+)$/)?.[1], page = currentPage();
+  if (token) openInvite(token);
+  else if (S && Object.hasOwn(PAGES[S.me.role],page)) {
+    const chat = chatFromHash();
+    if (page !== tab) openTab(page, Boolean(chat));
+    if (page === 'teach' && chat && chat !== S.chatId) selectConversation(chat,null,false);
+  }
 });
 const token = location.hash.match(/^#invite=([\w-]+)$/)?.[1];
 if (token) openInvite(token); else refresh();

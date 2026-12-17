@@ -1,7 +1,7 @@
 // ИИ-рекрутёр и ИИ-продавец: запуск, сайт с CRM и команды для Hermes.
 // Программа слушает только свой компьютер. В интернет её выводит Caddy: он добавляет https.
 import http from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -11,21 +11,34 @@ const envFile = fileURLToPath(new URL('./.env', import.meta.url));
 if (existsSync(envFile)) process.loadEnvFile(envFile); // ключи можно положить в файл .env рядом с программой
 
 const store = await import('./store.mjs');
+const {advertLink}=await import('./business.mjs');
 const { clients, leads, messages, questions, rules, save, saveSecrets, secrets, stages, state, t, users } = store;
-const { asks, checkKey, cleanSteps, currency, ModelError, PLAN_MAX } = await import('./brain.mjs');
+const { asks, checkKey, cleanSteps, copyOut, hear, VOICE_BYTES, currency, ModelError, PLAN_MAX } = await import('./brain.mjs');
 const { ALL_KINDS, MODES } = await import('./mode.mjs');
 const auth = await import('./auth.mjs');
 const { demoDrivers, demoPeople } = await import('./demo.mjs');
 const core = await import('./core.mjs');
-const { bot, connect, disconnect, download, replay, resume, stop } = await import('./telegram.mjs');
+const { desk, serviceState, review } = await import('./operations.mjs');
+const { isWork, isWhatsApp } = await import('./business.mjs');
+const whatsapp = await import('./whatsapp.mjs');
+const { bot, connect, disconnect, download, released, replay, resume, stop, hasPending, verifyBusiness } = await import('./telegram.mjs');
 
 const PORT = Number(process.env.PORT || 8770);
 const LOCAL = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 const TEST = 'test-web';
 const FILES = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/words.mjs': ['words.mjs', 'text/javascript'], '/lane.svg': ['lane.svg', 'image/svg+xml'] };
+for (const [file, source] of Object.entries({
+  'service.mjs': 'service.mjs',
+  'whatsapp.mjs': 'whatsapp.mjs',
+  'materials.mjs': 'materials.mjs',
+  'conversations.mjs': 'conversations.mjs',
+  'fflate.mjs': '../node_modules/fflate/esm/browser.js',
+  'pdf.mjs': '../node_modules/pdfjs-dist/build/pdf.min.mjs',
+  'pdf.worker.mjs': '../node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
+})) FILES['/' + file] = [source, 'text/javascript'];
 for (const part of ['cyrillic', 'cyrillic-ext', 'latin']) FILES[`/onest-${part}.woff2`] = [`onest-${part}.woff2`, 'font/woff2'];
 const GUARD = {
-  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
 };
 
@@ -33,6 +46,7 @@ const GUARD = {
 const KEY_FILE = path.join(store.DIR, 'cli.key');
 if (!existsSync(KEY_FILE)) writeFileSync(KEY_FILE, randomBytes(32).toString('base64url'), { mode: 0o600 });
 const CLI_KEY = Buffer.from(readFileSync(KEY_FILE, 'utf8').trim());
+if (!CLI_KEY.length) throw new Error('Пустой ключ CLI. Проверьте права и файл cli.key.');
 const isCli = (key) => { const given = Buffer.from(String(key || '')); return given.length === CLI_KEY.length && timingSafeEqual(given, CLI_KEY); };
 let ready = false, problem = 'Запускаюсь…';
 
@@ -40,29 +54,55 @@ class UserError extends Error {}
 
 // Тяжёлую часть страницы пересобираем, только когда в базе что-то поменялось.
 let cached = { version: -1 };
+const cleanFeed = (items) => items.map(m => ({
+  ...m, changes: m.changes?.map(({ audience, ...change }) => change),
+}));
 async function saved() {
   const version = store.version();
-  if (cached.version === version) return cached.data;
+  if (cached.version === version && cached.mode === state.mode) return cached.data;
   const test = await clients.get(TEST);
   const data = {
-    version, badges: await store.badges(), feed: await store.feed.recent(80), users: await users.list(),
+    version, badges: await store.badges(), users: await users.list(), catalog: new Map(), feeds: new Map(),
+    // Новое значение и после перезапуска, когда числовая версия снова начинается с нуля.
+    chatVersion: randomBytes(12).toString('base64url'),
     test: test ? (await messages.recent(TEST, 60)).map((m) => ({ ...m, content: core.showPhones(test, m.content) })) : [],
   };
-  cached = { version, data };
+  cached = { version, mode: state.mode, data };
   return data;
 }
 const siteUrl = (tail = '') => (state.domain ? `https://${state.domain}` : `http://localhost:${PORT}`) + tail;
 
-// Менеджер получает только то, что нужно для заявок и чатов. Hermes — всё про настройку, но без слов клиентов и кандидатов.
-async function view(me) {
-  const { version, badges, feed, test, users: staff } = await saved();
+// Общая сводка Hermes не содержит переписку. Для неё есть отдельный запрос review.
+async function view(me, requestedChat, knownHistory) {
+  const { version, badges, test, users: staff, catalog, feeds, chatVersion } = await saved();
   const common = { ready, me, version, badges, shop: state.shop, currency: currency(), stages: stages.all(), mode: state.mode, asks: asks().length };
   if (me.role === 'manager') return common;
+  // Список доступных диалогов и выбранный диалог проверяются раздельно для каждого владельца.
+  let chatId = 'main', chats;
+  if (me.role === 'owner') {
+    if (!catalog.has(me.id)) catalog.set(me.id, await store.trainingChats.list(me.id));
+    chats = catalog.get(me.id);
+    chatId = chats.find(c => c.id === requestedChat)?.id ?? 'main';
+  }
+  // При опросе открытой вкладки не отправляем повторно десятки длинных документов.
+  const chatRevision = chats && `${chatVersion}.${me.id}.${chatId}`;
+  const same = chatRevision && chatRevision === knownHistory;
+  if (!same && !feeds.has(chatId)) {
+    if (feeds.size >= 4) feeds.delete(feeds.keys().next().value);
+    feeds.set(chatId, cleanFeed(await store.feed.recent(80,true,null,chatId)));
+  }
+  const feed = same ? undefined : feeds.get(chatId);
+  const showWhatsApp=me.role==='owner' && state.mode==='hiring';
   return {
-    ...common, kinds: { ...ALL_KINDS, ...store.M().kinds }, modes: Object.fromEntries(Object.entries(MODES).map(([id, m]) => [id, m.title])), sources: state.sources.map((s) => ({ ...s, link: bot.username ? `https://t.me/${bot.username}?start=${s.code}` : '' })), rules: rules.all(), own: Object.keys(store.M().kinds), test, feed: me.role === 'tool' ? feed.filter((m) => !m.client && !m.personal) : feed,
+    ...(chats ? { chats: same ? undefined : chats, chatId, chatRevision } : {}),
+    ...common, kinds: { ...ALL_KINDS, ...store.M().kinds }, modes: Object.fromEntries(Object.entries(MODES).map(([id, m]) => [id, m.title])),
+    whatsapp:showWhatsApp?whatsapp.ownerSettings():undefined, hermesReview:state.hermesReview===true,
+    sources:state.sources.map(s=>({ ...s,link:advertLink(s.code,bot.username),linkUk:state.mode==='hiring'?advertLink(s.code,bot.username,'uk'):'',
+      ...(showWhatsApp?{wa:advertLink(s.code,'','ru',true),waUk:advertLink(s.code,'','uk',true)}:{}) })),
+    rules: rules.all(), own: Object.keys(store.M().kinds), test, feed: me.role === 'tool' ? feed.filter((m) => !m.client && !m.personal) : feed,
     users: staff, roles: auth.ROLES, spent: state.spent || 0, hasKey: Boolean(secrets.deepseek), site: siteUrl(),
     settings: { remind: state.remind, nudges: state.nudges, dayFrom: state.dayFrom, dayTo: state.dayTo, zone: state.zone, currency: state.currency, photos: state.photos },
-    db: store.dbStatus(), bot: { ...bot, saved: Boolean(secrets.telegram) },
+    service: { ...serviceState(), callbacks: state.mode==='hiring' ? (await store.callbacks.due()).length : 0 }, db: store.dbStatus(), bot: { ...bot, saved: Boolean(secrets.telegram) },
     owner: state.owner?.name || (state.owner ? 'подключён' : ''),
     link: bot.username ? `https://t.me/${bot.username}?start=${state.linkCode}` : '',
   };
@@ -97,6 +137,7 @@ async function leadOf(id) {
 
 // Каждое действие может вернуть result, остальное страница берёт из общего состояния. me — кто его выполняет.
 const setup = {
+  desk,
   async key({ key }) {
     const clean = need(key, 'Вставьте ключ.');
     if (!/^[\x21-\x7e]+$/.test(clean)) throw new UserError('В ключе лишние символы. Скопируйте его ещё раз.');
@@ -110,29 +151,47 @@ const setup = {
     await connect(clean).catch((err) => { throw new UserError(err.message); });
   },
   // both: данные есть и здесь, и в Supabase. Ничего не тронуто, нужен второй запрос с theirs: true.
-  async database({ url, password, theirs }) { const result = await store.connectRemote(need(url, 'Вставьте строку подключения.'), String(password ?? ''), theirs === true); auth.forget(); return result; },
+  async database({ url, password, theirs, check }) {
+    const result = await store.connectRemote(need(url, 'Вставьте строку подключения.'), String(password ?? ''), theirs === true, check === true);
+    if (['copied', 'found'].includes(result)) auth.forget();
+    return result;
+  },
   databaseAccess: () => store.accessSql(),
-  async databaseJoin({ project, region, host, theirs }) { const result = await store.joinProject(need(project, 'Нужен код проекта Supabase.', 40), String(region ?? '').trim(), String(host ?? '').trim(), theirs === true); auth.forget(); return result; },
+  async databaseJoin({ project, region, host, theirs, check }) {
+    const result = await store.joinProject(need(project, 'Нужен код проекта Supabase.', 40), String(region ?? '').trim(), String(host ?? '').trim(), theirs === true, check === true);
+    if (['copied', 'found'].includes(result)) auth.forget();
+    return result;
+  },
 
-  async teach({ text }, me) { await core.ownerMessage(need(text, 'Напишите, что запомнить.', 20000), 'web', me.role === 'tool'); },
-  async decide({ id, ok }) { await core.decide(id, ok === true, 'web'); },
+  async teach({ text, material }, me) {
+    if (!secrets.deepseek) throw new ModelError('nokey');
+    if (String(text).length > 20000) throw new UserError('Отправьте текст частями до 20 000 символов.');
+    const words = need(text, 'Напишите, что запомнить.', 20000);
+    if (material === true) return core.reviewMaterial(words);
+    await core.ownerMessage(words, 'web', me.role === 'tool');
+  },
+  async decide({ id, ok, edits }, me) { await core.decide(id, ok === true, 'web', me.role === 'owner' ? edits : undefined); },
   async fix({ id, text }) {
     const wrong = await messages.get(Number(id) || 0);
     if (!wrong?.client.startsWith('test-')) throw new UserError('Исправить можно ответ из проверки.');
     await core.fixAnswer(wrong.id, need(text, 'Напишите, как надо.'), 'web');
   },
-  async test({ text }) { await core.clientMessage(TEST, need(text, 'Напишите сообщение.')); },
+  async test({ text }) { if (!secrets.deepseek) throw new ModelError('nokey'); await core.clientMessage(TEST, need(text, 'Напишите сообщение.')); },
   async resetTest() { await clients.remove(TEST); },
   async removeDemo() { await rules.removeDemo(); await store.demo.clear(); },
 
   numbers: ({ days }) => store.numbers(number(days ?? 30, 1, 366, 'Период: от 1 до 366 дней.')),
   // Доска без слов людей: только номера, этапы, оценка и суммы
-  async boardNumbers() { return { totals: await leads.totals(), leads: (await leads.list()).map(({ id, status, amount, at, verdict }) => ({ id, status, amount, at, verdict })) }; },
+  async boardNumbers() {
+    const {totals,leads}=await store.candidateBoard();
+    return {totals,leads:leads.filter(l=>!l.pending).map(({id,status,amount,at,verdict})=>({id,status,amount,at,verdict}))};
+  },
   async mode({ mode }) {
     if (!Object.hasOwn(MODES, mode)) throw new UserError('Режим: hiring (набор сотрудников) или sales (продажи).');
-    await store.setMode(mode);
+    if (core.busy() || hasPending() || whatsapp.hasPending()) throw new UserError('Дождитесь завершения текущего ответа.');
+    if (mode !== state.mode) { await store.setMode(mode); core.modeChanged(); }
   },
-  // У каждого объявления своя ссылка на бота: видно, откуда приходят люди.
+  // У каждого объявления своя метка: видно, откуда приходят люди.
   async sourceAdd({ name }) {
     const clean = need(name, 'Где будет объявление?', 40);
     if (state.sources.length >= 50) throw new UserError('Уже 50 ссылок. Удалите лишние.');
@@ -142,7 +201,7 @@ const setup = {
   },
   async sourceRemove({ code }) { state.sources = state.sources.filter((s) => s.code !== code); await save(); },
   async stageAdd({ name, kind }) {
-    if (!['open', 'won', 'lost'].includes(kind)) throw new UserError('Вид этапа: open (в работе), won (деньги получены или вышел на работу) или lost (отказ).');
+    if (!['open', 'won', 'lost'].includes(kind)) throw new UserError('Вид этапа: open (в работе), won (деньги получены или вышел на линию) или lost (отказ).');
     if (stages.all().length >= 10) throw new UserError('Больше десяти этапов не поместится.');
     await stages.add(need(name, 'Как назвать этап?', 30), kind);
   },
@@ -180,43 +239,62 @@ const setup = {
       currency: String(value.currency ?? '').trim().slice(0, 8),
     };
     if (next.dayFrom >= next.dayTo) throw new UserError('Начало дня должно быть раньше конца.');
-    try { store.useZone(String(value.zone)); } catch { throw new UserError('Часовой пояс выглядит так: Asia/Bishkek.'); }
+    try { store.useZone(String(value.zone)); } catch { throw new UserError('Часовой пояс выглядит так: Europe/Warsaw.'); }
     Object.assign(state, next);
     await save();
   },
 };
 
 const work = {
-  clients: ({ search }) => clients.list(String(search ?? '').slice(0, 100)),
+  clients: async ({ search, only, limit }) => {
+    const list=await clients.list(String(search ?? '').slice(0, 100), String(only ?? ''), number(limit ?? 100, 1, 100000, 'Сколько людей показать?'));
+    return {...list, people:list.people.map(c=>({...c,business:Boolean(c.business)}))};
+  },
   async client({ id }) { return core.card((await person(id)).id); },
   async say({ id, text }, me) {
-    const client = await person(id), words = need(text, 'Напишите сообщение.'), open = await questions.open(client.id);
+    const client = await person(id), words = need(text, 'Напишите сообщение.', 20000), open = await questions.open(client.id);
     const problem = await core.ownerSays(client.id, words, 'web', me.name);
     if (problem) throw new UserError(problem);
-    if (open.length && me.role === 'owner' && !client.id.startsWith('demo-')) core.learnLater(open.at(-1), words); // учить бота может только владелец
+    if (open.length && me.role === 'owner' && !client.id.startsWith('demo-') && !isWork(client.id)) core.learnLater(open.at(-1), words); // учить бота может только владелец
     return core.card(client.id);
   },
   async take({ id }) { await core.takeOver((await person(id)).id); return core.card(String(id)); },
-  async free({ id }) { await core.release((await person(id)).id); return core.card(String(id)); },
+  async free({ id }) { await core.release((await person(id)).id); await released(String(id)); return core.card(String(id)); },
   async remindNow({ id }) {
     const client = await person(id);
     if (client.silent) throw new UserError(t`Клиент просил ему не писать.`);
     if (client.id.startsWith('demo-')) throw new UserError(t`Это выдуманный клиент, писать ему некуда.`);
-    await core.remindNow(client.id).catch(() => { throw new UserError('Напоминание пока не ушло. Бот попробует отправить его ещё раз сам.'); });
+    await core.remindNow(client.id).catch(() => { throw new UserError('Напоминание пока не ушло. Проверьте статус в чате.'); });
     return core.card(client.id);
   },
   async remindCancel({ id }) { await core.cancelReminder(number(id, 1, 2 ** 31 - 1, 'Нет такого напоминания.')); },
-  followUps: () => core.followUps(),
-  async board() { return { totals: await leads.totals(), leads: await leads.list() }; },
+  async board() { return store.candidateBoard(); },
 };
 
 const owner = {
+  async hermesAccess({on}) {
+    if (typeof on!=='boolean') throw new UserError('Выберите доступ Hermes.');
+    await store.atomic(async()=>{ state.hermesReview=on; await save(); });
+  },
+  whatsapp:body=>whatsapp.configureWhatsApp(body),
+  followUps: () => core.followUps(),
   forgetKey() { delete secrets.deepseek; store.keepOut('deepseek', true); },
   forgetToken: () => disconnect(),
   async forgetDatabase() { await store.disconnectRemote(); auth.forget(); },
-  async answer({ id, text }) { await core.ownerAnswer(id, need(text, 'Напишите ответ.'), 'web'); },
+  async answer({ id, text }) { await core.ownerAnswer(id, need(text, 'Напишите ответ.', 20000), 'web'); },
+  chatNew: (_, me) => store.trainingChats.create(me.id),
+  async chatEdit({ id, title, archived, pinned }, me) {
+    if (typeof id !== 'string') throw new UserError('Выберите диалог.');
+    if ((archived !== undefined && typeof archived !== 'boolean') || (pinned !== undefined && typeof pinned !== 'boolean')) throw new UserError('Неверное действие с чатом.');
+    const name = title === undefined ? undefined : need(title, 'Укажите название чата.', 90).replace(/\s+/g, ' ');
+    return store.trainingChats.edit(me.id, id, { title: name, archived, pinned });
+  },
+  chatSearch: ({ query },me) => store.trainingChats.search(me.id,need(query,'Введите текст для поиска.',120)),
+  async history({ before }) {
+    return cleanFeed(await store.feed.recent(80, true, number(before, 1, Number.MAX_SAFE_INTEGER, 'Нужен номер сообщения.')));
+  },
   async ruleAdd({ kind, text }) {
-    if (!Object.hasOwn(ALL_KINDS, kind)) throw new UserError('Такого раздела нет.');
+    if (!Object.hasOwn(store.M().kinds, kind)) throw new UserError('Такого раздела нет.');
     await rules.add(kind, need(text, 'Напишите, что запомнить.', 1500));
   },
   async ruleSave({ id, text }) {
@@ -224,7 +302,7 @@ const owner = {
     await rules.update(Number(id), need(text, 'Запись не может быть пустой. Если она не нужна, удалите её.', 1500));
   },
   async removeRule({ id }) { await rules.remove(Number(id)); },
-  async addDemo() { await store.demo.fill(state.mode === 'hiring' ? demoDrivers() : demoPeople()); },
+  async addDemo() { await store.atomic(() => store.demo.fill(state.mode === 'hiring' ? demoDrivers() : demoPeople())); },
   async clearDemo() { await store.demo.clear(); },
 };
 
@@ -233,10 +311,11 @@ const both = {
   async leadAmount({ id, amount }) {
     const lead = await leadOf(id), clean = String(amount ?? '').trim().replace(/[\s\u00a0]/g, '').replace(',', '.');
     if (clean && !/^\d{1,10}(\.\d{1,2})?$/.test(clean)) throw new UserError('Сумма — это число, например 98 или 98,50.');
-    await leads.update(lead.id, { amount: clean ? Number(clean) : null });
+    await leads.update(lead.id, { amount: clean ? Number(clean) : null, manual_amount: true });
   },
 };
-const ACTIONS = { owner: { ...setup, ...work, ...owner, ...both }, manager: { ...work, ...both }, tool: { ...setup, ...both } };
+const ACTIONS = { owner: { ...setup, ...work, ...owner, ...both }, manager: { ...work, ...both },
+  tool: { ...setup, ...both, review, knowledge:store.knowledge } };
 
 function sendJson(res, status, data, headers = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...GUARD, ...headers });
@@ -259,6 +338,10 @@ async function route(req, res) {
   const { host, origin } = req.headers, online = Boolean(state.domain) && host === state.domain;
   if (!LOCAL.has(host) && !online) return sendJson(res, 403, { error: 'По этому адресу сайт не открывается.' });
   const page = req.url.split('?')[0];
+  if (page===whatsapp.hookPath) {
+    if (!ready) return sendJson(res,503,{ready:false});
+    return whatsapp.webhook(req,res);
+  }
   if (req.method === 'GET' && Object.hasOwn(FILES, page)) {
     const [file, type] = FILES[page];
     const text = await readFile(new URL(`./web/${file}`, import.meta.url));
@@ -266,10 +349,15 @@ async function route(req, res) {
     return res.end(text);
   }
   const name = page.replace('/api/', '');
-  const cli = isCli(req.headers['x-seller-key']);
+  const cli = LOCAL.has(host) && isCli(req.headers['x-seller-key']);
+  // При повторном запуске установщик сначала проверяет, чья CRM заняла порт.
+  const nonce=req.headers['x-seller-probe'];
+  if (req.method==='GET' && LOCAL.has(host) && name==='instance' && /^[0-9a-f]{32}$/.test(nonce || '')) {
+    return sendJson(res,200,{ready,proof:createHmac('sha256',CLI_KEY).update('install:'+nonce).digest('hex')});
+  }
   if (!page.startsWith('/api/') || (req.method !== 'GET' && req.method !== 'POST')) return sendJson(res, 404, { error: 'Не найдено.' });
   if (req.method === 'POST') {
-    if (!(req.headers['content-type'] || '').startsWith('application/json')) return sendJson(res, 415, { error: 'Нужен JSON.' });
+    if (name !== 'material' && !(req.headers['content-type'] || '').startsWith('application/json')) return sendJson(res, 415, { error: 'Нужен JSON.' });
     // Чужой сайт, открытый в том же браузере, не должен ничего сделать от имени сотрудника.
     if (!cli && origin !== `${online ? 'https' : 'http'}://${host}`) return sendJson(res, 403, { error: 'Запрос пришёл с чужого сайта.' });
   }
@@ -288,24 +376,68 @@ async function route(req, res) {
   }
   const me = cli ? { id: 0, name: 'Hermes', role: 'tool' } : await auth.whoIs(token);
   if (!me) return sendJson(res, 401, { error: 'Войдите на сайт.', empty: !(await users.owners()) });
-  // Голосовые и фото лежат в Telegram. Отдаём их только вошедшим сотрудникам, адрес с токеном наружу не показываем.
+  if (req.method==='GET' && name==='whatsapp-qr') {
+    if (me.role!=='owner') return sendJson(res,403,{error:'Доступно только владельцу.'});
+    const png=whatsapp.qrImage(new URL(req.url,'http://local').searchParams.get('v'));
+    if (!png || state.mode!=='hiring') return sendJson(res,404,{error:'QR-код уже обновился.'});
+    res.writeHead(200,{...GUARD,'Content-Type':'image/png','Cross-Origin-Resource-Policy':'same-origin'});
+    return res.end(png);
+  }
+  // Вложения отдаём только вошедшим сотрудникам, адрес с токеном наружу не показываем.
+  if (req.method === 'POST' && name === 'material') {
+    if (me.role !== 'owner') return sendJson(res, 403, { error: 'Распознавание доступно владельцу.' });
+    const type = req.headers['content-type']?.split(';')[0];
+    const supported = ['audio/wav', 'audio/ogg', 'image/jpeg', 'image/webp', 'image/png'];
+    if (!supported.includes(type)) throw new UserError('Неподдерживаемый формат.');
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > VOICE_BYTES) throw new UserError('Размер вложения превышает 8 МБ.');
+      chunks.push(chunk);
+    }
+    const data = Buffer.concat(chunks);
+    const tag = data.toString('ascii', 0, 4), sub = data.toString('ascii', 8, 12);
+    const format = tag === 'RIFF' && sub === 'WAVE' ? 'audio/wav' : tag === 'OggS' ? 'audio/ogg'
+      : tag === 'RIFF' && sub === 'WEBP' ? 'image/webp' : data.subarray(0, 4).toString('hex') === '89504e47' ? 'image/png'
+        : data.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg' : '';
+    if (format !== type) throw new UserError('Содержимое файла не соответствует его формату.');
+    const text = type.startsWith('audio/') ? await hear(data, type) : await copyOut(data, type);
+    return sendJson(res, 200, { text: need(text, 'Не удалось распознать текст.', 20000) });
+  }
   if (req.method === 'GET' && name === 'file' && me.role !== 'tool') {
     const query = new URL(req.url, 'http://x').searchParams, message = await messages.get(Number(query.get('m')) || 0);
     const file = message?.files?.[Number(query.get('n')) || 0];
     if (!file) return sendJson(res, 404, { error: 'Не найдено.' });
-    const data = await download(file.id).catch(() => { throw new UserError('Telegram не отдал файл. Больше 20 МБ он отдаёт только в самом приложении.'); });
+    const data = isWhatsApp(message.client) ? await whatsapp.downloadWhatsApp(file.id) :
+      await download(file.id).catch(() => { throw new UserError('Telegram не отдал файл. Больше 20 МБ он отдаёт только в самом приложении.'); });
     // Чужие документы браузер только скачивает и никогда не открывает как страницу сайта.
     const shown = ['voice', 'photo'].includes(file.kind) && SHOWN.includes(file.mime);
     res.writeHead(200, { ...GUARD, 'Cache-Control': 'private, max-age=600', ...(shown ? { 'Content-Type': file.mime }
       : { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name || 'файл')}` }) });
     return res.end(data);
   }
-  if (req.method === 'GET') return name === 'state' ? sendJson(res, 200, await view(me)) : sendJson(res, 404, { error: 'Не найдено.' });
+  if (req.method === 'GET') {
+    if (name !== 'state') return sendJson(res, 404, { error: 'Не найдено.' });
+    const params = new URL(req.url, 'http://localhost').searchParams;
+    return sendJson(res, 200, await view(me,params.get('chat'),params.get('known')));
+  }
 
   const allowed = ACTIONS[me.role];
   if (!Object.hasOwn(allowed, name)) return sendJson(res, Object.hasOwn(ACTIONS.owner, name) ? 403 : 404, { error: Object.hasOwn(ACTIONS.owner, name) ? 'Это может только владелец.' : 'Не найдено.' });
-  const result = await allowed[name](await readJson(req), me);
-  return sendJson(res, 200, { ...(await view(me)), result });
+  const body = await readJson(req);
+  if (body?.expectedMode && body.expectedMode !== state.mode) throw new UserError('Режим изменился. Обновите страницу.');
+  const chat = body.chatId ?? 'main';
+  if (typeof chat !== 'string' || chat.length > 64 || (me.role !== 'owner' && chat !== 'main')) throw new UserError('Чат недоступен.');
+  const act = () => allowed[name](body, me);
+  const result = ['teach','decide','fix','history'].includes(name)
+    ? await store.trainingChats.run(me.id,chat,act,{ writable: name !== 'history' })
+    : await act();
+  if (cli && ['desk','knowledge','review'].includes(name)) return sendJson(res,200,{mode:state.mode,result});
+  if (body.partial === true && ['history','chatSearch'].includes(name)) return sendJson(res, 200, { result });
+  if (result === 'found' && !cli) return sendJson(res, 401, { error: 'Войдите под учётной записью из подключённой базы.' });
+  const nextChat = name === 'chatNew' ? result : name === 'mode' || (name === 'chatEdit' && body.archived && body.id === chat) ? 'main' : chat;
+  return sendJson(res, 200, { ...(await view(me,nextChat)), result });
 }
 
 const server = http.createServer((req, res) => {
@@ -320,7 +452,7 @@ const server = http.createServer((req, res) => {
 if (!secrets.deepseek && process.env.DEEPSEEK_API_KEY && !secrets.out?.deepseek) { secrets.deepseek = process.env.DEEPSEEK_API_KEY.trim(); saveSecrets(); }
 for (let pause = 2000; !ready; pause = Math.min(pause * 2, 60000)) {
   try {
-    await store.open();
+    await store.open({pauseNew:true});
     if (store.dbStatus().kind === 'local' && process.env.DATABASE_URL && !secrets.out?.database && await store.connectRemote(process.env.DATABASE_URL) === 'both') {
       console.error('база: данные бота есть и здесь, и в базе из DATABASE_URL. Работаю со здешними. Подключите базу в «Настройках», чтобы выбрать.');
     }
@@ -331,11 +463,19 @@ for (let pause = 2000; !ready; pause = Math.min(pause * 2, 60000)) {
     await new Promise((r) => setTimeout(r, pause));
   }
 }
-if (!secrets.telegram && process.env.TELEGRAM_BOT_TOKEN && !secrets.out?.telegram) connect(process.env.TELEGRAM_BOT_TOKEN.trim()).catch((err) => { bot.error = err.message; });
+// TELEGRAM_BOT_TOKEN в окружении Hermes принадлежит управляющему боту.
+const crmToken = process.env.SELLER_TELEGRAM_BOT_TOKEN ||
+  (!(process.env.HERMES_HOME || process.env.TELEGRAM_ALLOWED_USERS) && process.env.TELEGRAM_BOT_TOKEN);
+if (!secrets.telegram && crmToken && !secrets.out?.telegram) connect(crmToken.trim()).catch((err) => { bot.error = err.message; });
 else resume().then(() => core.sweep()).catch((err) => console.error('после запуска:', err.message)); // сразу отвечаем тем, кому не успели
+whatsapp.resumeWhatsApp().catch(()=>console.error('Не удалось запустить WhatsApp.'));
 
 const often = (ms, job) => setInterval(() => job().catch((err) => console.error('по расписанию:', err.message)), ms);
 often(Number(process.env.SWEEP_MS || 30000), () => core.sweep());
+often(180000, verifyBusiness);
+often(180000, whatsapp.checkWhatsApp);
+often(30000, whatsapp.replayWhatsApp);
+often(86400000, store.inbox.expireReceipts);
 often(30000, replay); // то, что не обработалось из-за сбоя
 often(60000, () => store.reload()); // записи могли поправить прямо в Supabase
 
@@ -343,6 +483,7 @@ often(60000, () => store.reload()); // записи могли поправит�
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => {
   server.close();
   stop();
+  await whatsapp.stopWhatsApp();
   await Promise.race([core.idle(), new Promise((r) => setTimeout(r, 8000))]);
   await save().catch(() => {});
   await store.close()?.catch(() => {});

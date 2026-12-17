@@ -1,0 +1,428 @@
+// Изолированная CRM, фиктивные Meta, WhatsApp Web и DeepSeek. Без внешней сети.
+import { after, afterEach, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHmac } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import { setTimeout as wait } from 'node:timers/promises';
+
+const dir=await mkdtemp(join(tmpdir(),'crm-wa-'));
+Object.assign(process.env,{SELLER_DATA:dir,CLIENT_WAIT_MS:'30',DEEPSEEK_BASE_URL:'https://model.invalid'});
+delete process.env.DEEPSEEK_DAILY_REQUESTS;
+const store=await import('../store.mjs'), core=await import('../core.mjs');
+const {state,secrets,clients,inbox,messages,rules}=store;
+const wa=await import('../whatsapp.mjs'), biz=await import('../business.mjs');
+const {desk}=await import('../operations.mjs');
+const {cloudDownload}=await import('../whatsapp-cloud.mjs');
+const {webEvent}=await import('../whatsapp-web.mjs');
+const tg=await import('../telegram.mjs');
+const original=globalThis.fetch;
+const policy='https://example.invalid/privacy', account='15550000222', other='15550000999';
+const config={phoneId:'12345678901234',token:'offline-token-fixture',secret:'a'.repeat(32),verify:'fixture-verify-code'};
+const now=()=>Math.floor(Date.now()/1000);
+let peer,id,serial=0,model,mediaUrl,failSend,number;
+const outgoing=[],calls=[],downloads=[],unexpected=[];
+globalThis.fetch=async(url,options)=>{
+  const {hostname,pathname}=new URL(url);
+  if (hostname==='graph.facebook.com') {
+    assert.equal(options.headers.Authorization,'Bearer '+config.token);
+    if (pathname.endsWith('/'+config.phoneId)) return Response.json({id:config.phoneId,display_phone_number:'+'+number});
+    if (pathname.endsWith('/messages')) {
+      const message=JSON.parse(options.body);
+      outgoing.push({...message,id:'sent'+outgoing.length});
+      if (failSend) return new Response(null,{status:503});
+      return Response.json({messages:[{id:outgoing.at(-1).id}]});
+    }
+    if (pathname.endsWith('/456')) return Response.json({url:mediaUrl});
+  }
+  if (hostname==='lookaside.fbsbx.com') {
+    downloads.push(url);
+    return new Response(Buffer.from('OggS fixture'));
+  }
+  if (hostname==='model.invalid') {
+    if (pathname.endsWith('/balance')) return Response.json({is_available:true});
+    if (pathname.endsWith('/asr')) {
+      calls.push('voice');
+      return Response.json({text:'Когда работает офис?',duration_ms:900});
+    }
+    calls.push(JSON.parse(options.body));
+    return Response.json({choices:[{message:{content:JSON.stringify(await model())}}]});
+  }
+  unexpected.push(hostname);
+  throw new Error('Сеть отключена');
+};
+await store.open({pauseNew:true});
+await rules.add('vacancy','Водитель. Офис открыт по будням.');
+async function until(predicate,reason='Условие не выполнено') {
+  const deadline=Date.now()+4000;
+  while (!await predicate()) {
+    if (Date.now()>deadline) throw new Error(reason);
+    await wait(10);
+  }
+}
+const settle=async()=>{
+  await wait(15);
+  await until(()=>!wa.hasPending() && !core.busy(),'Очередь не завершилась');
+};
+async function hook(body,signature,method='POST',params='') {
+  const raw=Buffer.from(typeof body==='string'?body:JSON.stringify(body));
+  const req=Readable.from([raw.subarray(0,4),raw.subarray(4)]);
+  req.headers={'x-hub-signature-256':signature??'sha256='+createHmac('sha256',config.secret).update(raw).digest('hex')};
+  req.url=wa.hookPath+params;
+  req.method=method;
+  const result={};
+  await wa.webhook(req,{writeHead(status){result.status=status;},end(text){result.text=text;}});
+  return result;
+}
+const verify=token=>hook('',null,'GET','?hub.mode=subscribe&hub.challenge=2017&hub.verify_token='+token);
+const command=(action,body={})=>wa.configureWhatsApp({code:state.whatsapp?.id,action,...body});
+const approve=(pilot='')=>command('approve',{policy,pilot});
+const cloud=async(pilot='')=>{
+  await command('cloud',config);
+  assert.equal((await verify(config.verify)).status,200);
+  await approve(pilot);
+};
+const payload=(data,field='messages',phoneId=config.phoneId)=>({object:'whatsapp_business_account',entry:[{changes:[{field,value:{
+  messaging_product:'whatsapp',metadata:{phone_number_id:phoneId},contacts:[{wa_id:peer,profile:{name:'Водитель'}}],...data
+}}]}]});
+const text=(body,extra={})=>({id:'wamid.'+(++serial),timestamp:String(now()),from:peer,type:'text',text:{body},...extra});
+const incoming=async(...items)=>{
+  const res=await hook(payload({messages:items.map(item=>typeof item==='string'?text(item):item)}));
+  assert.equal(res.status,200);
+  await settle();
+};
+const optIn=async()=>{await incoming('Когда работает офис?');await incoming('Согласен');};
+beforeEach(async()=>{
+  peer=String(15550100000+(++serial));
+  id=biz.waId(account,peer);
+  number=account;
+  model=()=>({reply:'Офис открыт по будням.'});
+  failSend=false;
+  mediaUrl='https://lookaside.fbsbx.com/media/test';
+  calls.length=outgoing.length=downloads.length=unexpected.length=0;
+  secrets.deepseek='offline';
+  Object.assign(state,{automation:true,remind:false,automationSince:0,sources:[{code:'s_abc0011abc',name:'Тест'}]});
+});
+afterEach(async()=>{
+  await settle();
+  if (state.whatsapp) await command('forget');
+  for (const c of (await clients.list()).people) await clients.remove(c.id);
+  assert.deepEqual(unexpected,[]);
+});
+after(async()=>{
+  await wa.stopWhatsApp();
+  await store.close();
+  globalThis.fetch=original;
+  await rm(dir,{force:true,recursive:true});
+});
+
+test('Cloud API — адрес подтверждается кодом, тело проверяется по исходным байтам. Секретов в настройках нет',async()=>{
+  assert.equal((await verify(config.verify)).status,404);
+  await assert.rejects(command('cloud',{...config,secret:''}),/Secret/);
+  await command('cloud',config);
+  assert.equal(wa.ownerSettings().status,'webhook');
+  await assert.rejects(approve(),/webhook/);
+  assert.equal((await verify('wrong')).status,403);
+  assert.deepEqual(await verify(config.verify),{status:200,text:'2017'});
+  await assert.rejects(command('approve',{policy:'http://example.invalid'}),/HTTPS/);
+  await assert.rejects(approve(account),/другой/);
+  await approve();
+  const view=JSON.stringify([wa.ownerSettings(),state.whatsapp]);
+  for (const key of [config.token,config.secret,config.verify]) assert.equal(view.includes(key),false);
+  const sample=payload({messages:[text('Пример')]});
+  assert.equal((await hook(sample,'')).status,403);
+  assert.equal((await hook(sample,'sha256='+'0'.repeat(64))).status,403);
+  assert.equal((await hook('bad JSON')).status,400);
+  assert.equal((await hook(payload({messages:[text('Тест')]},'messages','999999'))).status,200);
+  assert.equal((await hook(payload({messages:[text('Тест',{group_id:'other'})]}))).status,200);
+  assert.equal((await clients.list()).people.length,0);
+  assert.equal(calls.length+outgoing.length,0);
+  await assert.rejects(command('web'),/отключите/);
+});
+
+test('Отклик в WhatsApp без Telegram — согласие, источник, анкета, повторы и перезапуск',async()=>{
+  await cloud();
+  assert.equal(tg.bot.status,'off');
+  const link=biz.advertLink(state.sources[0].code,'','uk',true);
+  assert.equal(new URL(link).host,'wa.me');
+  assert.equal(new URL(link).pathname,'/'+account);
+  const one=text(new URL(link).searchParams.get('text'));
+  await incoming(one,one);
+  assert.equal(outgoing.length,1);
+  assert.match(outgoing[0].text.body,/Згоден/);
+  assert.equal(outgoing[0].to,peer);
+  assert.equal(calls.length,0);
+  assert.equal((await messages.recent(id,10)).length,0);
+  const consent=text('Згоден');
+  await incoming(consent,consent);
+  assert.equal(outgoing.length,2);
+  const person=await clients.get(id);
+  assert.equal(person.source,'s_abc0011abc');
+  assert.ok(biz.authorized(person));
+  assert.equal((await core.card(id)).business.channel,'whatsapp');
+  assert.equal((await store.candidateBoard()).leads[0].client,id);
+  await wa.stopWhatsApp();
+  assert.ok(biz.routeProblem(person));
+  await wa.resumeWhatsApp();
+  await incoming(one,consent);
+  assert.equal(outgoing.length,2);
+  assert.deepEqual(await inbox.all(true),[]);
+  assert.deepEqual(await inbox.all(),[]);
+  assert.equal((await desk({action:'health'})).problems.some(x=>x.includes('Telegram')),false);
+});
+
+test('Пилот принимает только выбранный номер. Смена телефона в Meta приостанавливает отправку',async()=>{
+  await cloud(peer);
+  assert.equal(biz.advertLink(state.sources[0].code,'','ru',true),'');
+  await incoming(text('Привет',{from:other}));
+  assert.equal(outgoing.length,0);
+  await optIn();
+  assert.equal(outgoing.length,2);
+  number=other;
+  await wa.checkWhatsApp();
+  assert.equal(wa.ownerSettings().status,'offline');
+  assert.match(await core.ownerSays(id,'Здравствуйте','web'),/отключён/);
+  assert.equal(outgoing.length,2);
+});
+
+test('Голосовые и фото запрашиваются только после согласия, ссылка вне домена Meta отклоняется',async()=>{
+  await cloud();
+  const sound=text('',{type:'audio',audio:{id:'456',mime_type:'audio/ogg; codecs=opus'}});
+  await incoming(sound);
+  assert.equal(downloads.length,0);
+  assert.equal(calls.length,0);
+  await incoming('Согласна');
+  assert.equal(calls[0],'voice');
+  assert.equal(downloads.length,1);
+  const [user]=await messages.recent(id,10);
+  assert.match(user.content,/офис/);
+  assert.equal(user.files[0].kind,'voice');
+  assert.match((await wa.downloadWhatsApp(user.files[0].id)).toString(),/OggS/);
+  await incoming(text('',{type:'image',image:{id:'456',mime_type:'image/jpeg',caption:'Вакансия'}}));
+  assert.equal(downloads.length,3);
+  assert.ok((await messages.recent(id,10)).some(x=>x.files[0]?.kind==='photo'));
+  mediaUrl='https://fake.invalid/media';
+  await assert.rejects(cloudDownload(config,'456'),/недоступно/);
+  await incoming('Отзываю согласие');
+  await incoming({...sound,id:'second'});
+  assert.equal(downloads.length,3);
+  assert.ok((await clients.get(id)).paused);
+});
+
+test('Эхо ответа с телефона останавливает ИИ, возврат в CRM и ручное сообщение соблюдают окно 24 часа',async()=>{
+  await cloud();
+  await optIn();
+  const count=calls.length;
+  const staff=text('Отвечаю лично',{from:account,to:peer});
+  await hook(payload({message_echoes:[staff]},'smb_message_echoes'));
+  await settle();
+  assert.ok((await clients.get(id)).paused);
+  await incoming('Договорились');
+  assert.equal(calls.length,count);
+  assert.ok((await messages.recent(id,10)).some(x=>x.owner && x.content==='Отвечаю лично'));
+  await core.release(id);
+  assert.equal(await core.ownerSays(id,'Проверим','web','Кадры'),'');
+  assert.equal(outgoing.at(-1).text.body,'Проверим');
+  const person=await clients.get(id);
+  await clients.update(id,{business:{...person.business,lastIn:Date.now()-86400000}});
+  assert.match(await core.ownerSays(id,'Поздно','web'),/24 часа/);
+  assert.equal(outgoing.at(-1).text.body,'Проверим');
+});
+
+test('Прерывание и отказ от напоминаний. Пауза в Telegram не останавливает обработку WhatsApp',async()=>{
+  await cloud();
+  await optIn();
+  await incoming('Не напоминайте');
+  assert.ok((await clients.get(id)).silent);
+  const before=outgoing.length;
+  await hook(payload({messages:[text('Кто на связи?')]}));
+  await until(()=>wa.hasPending());
+  tg.stop();
+  await inbox.clear();
+  await settle();
+  assert.equal(outgoing.length,before+1);
+  await incoming('Менеджер');
+  assert.equal((await clients.get(id)).business.request,'human');
+  await incoming('Удалите мои данные');
+  assert.ok((await store.questions.open(id)).some(x=>x.text.includes('удалить')));
+  assert.ok(!biz.authorized(await clients.get(id)));
+});
+
+test('Ошибка доставки от Meta видна в CRM. Нет слепого повтора и переадресации в Telegram',async()=>{
+  await cloud();
+  await optIn();
+  await hook(payload({statuses:[{id:outgoing.at(-1).id,status:'failed',recipient_id:peer}]}));
+  assert.ok((await messages.recent(id,1))[0].failed);
+  failSend=true;
+  assert.match(await core.ownerSays(id,'уточняю','web'),/Meta/);
+  const count=outgoing.length;
+  await core.sweep();
+  assert.equal(outgoing.length,count);
+});
+
+class TestWeb extends EventEmitter {
+  info={wid:{_serialized:account+'@c.us'}};
+  async initialize() { this.emit('qr','offline synthetic test qr'); }
+  async destroy() {}
+  async logout() { this.logoutCalled=true; }
+  async sendMessage(to,body) {
+    const m=this.message(body,true);
+    outgoing.push({to,body});
+    this.emit('message_create',m);
+    await wait(8);
+    return m;
+  }
+  async getContactLidAndPhone() { return [{pn:peer+'@c.us'}]; }
+  message(body,mine=false) {
+    const key='web'+(++serial);
+    return {type:'chat',fromMe:mine,id:{id:key,_serialized:key},from:(mine?account:peer)+'@c.us',to:(mine?peer:account)+'@c.us',
+      body,timestamp:now(),rawData:{notifyName:'Водитель'}};
+  }
+}
+async function linked() {
+  const client=new TestWeb();
+  await wa.configureWhatsApp({action:'web'},async()=>client);
+  await until(()=>wa.ownerSettings().status==='qr');
+  const v=String(wa.ownerSettings().qr);
+  assert.equal(wa.qrImage(v).toString('hex',0,8),'89504e470d0a1a0a');
+  assert.equal(wa.qrImage('0'),null);
+  client.emit('authenticated');
+  client.emit('ready');
+  await until(()=>wa.ownerSettings().status==='pending');
+  assert.equal(wa.qrImage(v),null);
+  await approve(peer);
+  return client;
+}
+test('QR — нет импорта групп и статусов. Собственное эхо не ставит ИИ на паузу, сообщение с телефона ставит',async()=>{
+  const device=await linked();
+  for (const from of ['123456789@g.us','status@broadcast','1234567@newsletter']) {
+    assert.equal(await webEvent(device,{...device.message('Тест'),from}),undefined);
+  }
+  device.emit('message_create',{...device.message('Здравствуйте'),from:'1558888222@lid'});
+  await until(()=>outgoing.length===1);
+  await settle();
+  assert.equal(outgoing[0].to,peer+'@c.us');
+  assert.equal((await clients.get(id)).paused,false);
+  device.emit('message_create',device.message('Согласен'));
+  await until(()=>outgoing.length===2);
+  await settle();
+  assert.equal((await clients.get(id)).paused,false);
+  device.emit('message_create',device.message(outgoing[1].body,true));
+  await until(async()=>(await clients.get(id)).paused);
+  await settle();
+  assert.equal((await messages.recent(id,1))[0].owner,true);
+  assert.equal(outgoing.length,2);
+  await command('forget');
+  assert.ok(device.logoutCalled);
+  assert.equal(wa.ownerSettings().status,'off');
+  assert.ok(biz.routeProblem(await clients.get(id)));
+});
+test('QR — отзыв согласия в правке, обрыв соединения и защита от другого номера при восстановлении',async()=>{
+  const device=await linked();
+  const first=device.message('Сколько платят?');
+  device.emit('message_create',first);
+  await until(()=>outgoing.length===1);
+  await settle();
+  device.emit('message_create',device.message('Согласен'));
+  await until(()=>outgoing.length===2);
+  await settle();
+  device.emit('message_edit',first,'Отзываю согласие');
+  await until(async()=>!!(await clients.get(id))?.business.revoked);
+  await settle();
+  device.emit('disconnected','LOGOUT');
+  await until(()=>wa.ownerSettings().status==='offline');
+  const wrong=new TestWeb();
+  wrong.info.wid._serialized=other+'@c.us';
+  await wa.resumeWhatsApp(async()=>wrong);
+  wrong.emit('ready');
+  await until(()=>wa.ownerSettings().status==='offline');
+  assert.equal(state.whatsapp.account,account);
+});
+
+test('Скрытый номер в Cloud API — ответ адресуется через recipient без раскрытия телефона',async()=>{
+  await cloud();
+  const userId='PL.123AA457890012345678';
+  const hidden=body=>text(body,{from:undefined,from_user_id:userId});
+  await incoming(hidden('Добрый день'));
+  assert.equal(outgoing[0].recipient,userId);
+  assert.equal(outgoing[0].to,undefined);
+  await incoming(hidden('Согласен'));
+  assert.equal(outgoing[1].recipient,userId);
+  assert.ok(!JSON.stringify(calls).includes(userId));
+});
+
+test('Пауза и неподтверждённый номер не вызывают модель. При перехвате отменяется уже начатый ответ',async()=>{
+  await command('cloud',config);
+  await verify(config.verify);
+  await incoming('Водитель');
+  assert.equal((await clients.list()).people.length,0);
+  await approve();
+  await core.automation(false);
+  await incoming('Нужна работа');
+  assert.equal(outgoing.length+calls.length,0);
+  await core.automation(true);
+  await optIn();
+  assert.equal(outgoing.length,2);
+  let release, started=false;
+  model=()=>new Promise(resolve=>{ started=true; release=()=>resolve({reply:'Лишний ответ'}); });
+  await hook(payload({messages:[text('Расскажите подробнее')]}));
+  await until(()=>started);
+  await hook(payload({message_echoes:[text('Уже отвечаю',{from:account,to:peer})]},'smb_message_echoes'));
+  await until(async()=>(await clients.get(id)).paused);
+  release();
+  await settle();
+  assert.equal(outgoing.length,2);
+});
+
+test('WhatsApp восстанавливает очередь после остановки без подключения Telegram и повторной отправки',async()=>{
+  await cloud();
+  await optIn();
+  const next=text('Какой график?');
+  await hook(payload({messages:[next]}));
+  await until(()=>core.out.waIncoming(id));
+  await wa.stopWhatsApp();
+  assert.equal((await inbox.all(true)).length,1);
+  assert.equal((await inbox.all()).length,0);
+  await inbox.clear();
+  await wa.resumeWhatsApp();
+  await settle();
+  assert.equal(outgoing.length,3);
+  await incoming(next);
+  assert.equal(outgoing.length,3);
+  assert.equal((await inbox.all(true)).length,0);
+});
+
+test('QR — после истечения первого кода можно получить новый без повторной настройки',async()=>{
+  const device=new TestWeb();
+  await wa.configureWhatsApp({action:'web'},async()=>device);
+  await until(()=>wa.ownerSettings().status==='qr');
+  const first=wa.ownerSettings().qr;
+  device.emit('disconnected','QR retries finished');
+  await until(()=>wa.ownerSettings().status==='offline');
+  assert.equal(wa.qrImage(String(first)),null);
+  await wa.configureWhatsApp({action:'retry',code:state.whatsapp.id},async()=>new TestWeb());
+  await until(()=>wa.ownerSettings().status==='qr');
+  assert.notEqual(wa.ownerSettings().qr,first);
+});
+
+test('Переключение с QR на Cloud API не переносит согласие и не смешивает диалоги с Telegram',async()=>{
+  const device=await linked();
+  for (const [body,count] of [['Когда открыт офис?',1],['Согласен',2]]) {
+    device.emit('message_create',device.message(body));
+    await until(()=>outgoing.length===count);
+    await settle();
+  }
+  assert.ok(biz.authorized(await clients.get(id)));
+  const count=calls.length;
+  await command('forget');
+  await cloud();
+  assert.ok(!biz.authorized(await clients.get(id)));
+  assert.notEqual(id,biz.workId(account,peer));
+  await incoming('Назовите график');
+  assert.equal(calls.length,count);
+  assert.match(outgoing.at(-1).text.body,/Согласен/);
+  assert.ok(!biz.authorized(await clients.get(id)));
+});

@@ -30,7 +30,7 @@ export function demoPeople(now = Date.now()) {
     morning.setHours(9, 0, 0, 0);
     const came = Math.min(now - (28 - i) * HOUR, morning.getTime() + random() * 11 * HOUR); // пишут днём
     const at = (minutes) => Math.min(now - 1000, came + minutes * 60000);
-    const good = GOODS[i % 3], phone = `+996 555 00 00 ${String(10 + i)}`;
+    const good = GOODS[i % 3], phone = `+48 555 00 00 ${String(10 + i)}`;
     const talk = [{ role: 'user', content: good.ask, at: at(0) }, { role: 'assistant', content: good.reply, at: at(1) }];
     const person = { id: `demo-${i + 1}`, name, username: '', note: good.note, phones: '[]', created_at: came, messages: talk };
     const fate = ['buy', 'buy', 'quiet', 'buy', 'ask', 'buy', 'quiet'][i % 7];
@@ -58,7 +58,7 @@ export function demoPeople(now = Date.now()) {
 }
 
 // То же самое для набора водителей
-const DRIVERS = ['Азамат', 'Бакыт', 'Сергей', 'Нурбек', 'Виктор', 'Тимур', 'Эльдар', 'Павел', 'Марат', 'Улан', 'Андрей', 'Данияр', 'Руслан', 'Игорь', 'Талант', 'Максат', 'Олег', 'Санжар', 'Жаныбек', 'Денис', 'Кубат', 'Роман', 'Айбек', 'Николай', 'Эрмек', 'Артём', 'Гульнара', 'Медет', 'Станислав', 'Арсен'];
+const DRIVERS = ['Василь','Андрій','Сергей','Олексій','Виктор','Ірина','Юрий','Павел','Іван','Микола','Андрей','Борис','Руслан','Ігор','Илья','Оксана','Олег','Петро','Степан','Денис','Володимир','Роман','Максим','Николай','Олена','Артём','Галина','Дмитро','Станислав','Богдан'];
 export function demoDrivers(now = Date.now()) {
   let seed = 11;
   const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -69,42 +69,39 @@ export function demoDrivers(now = Date.now()) {
     morning.setHours(9, 0, 0, 0);
     const came = Math.min(now - (30 - i) * 0.5 * HOUR, morning.getTime() + random() * 11 * HOUR);
     const at = (minutes) => Math.min(now - 1000, came + minutes * 60000);
-    const truck = i % 3 === 1, years = 1 + Math.floor(random() * 12), revoked = i % 11 === 6, phone = `+996 555 00 00 ${10 + i}`;
-    const fate = ['full', 'full', 'quiet', 'full', 'full', 'ask', 'full', 'quiet'][i % 8];
-    const talk = [
-      { role: 'user', content: truck ? 'Здравствуйте, ищу работу на фуре' : 'Добрый день, вакансия таксиста ещё актуальна?', at: at(0) },
-      { role: 'assistant', content: 'Здравствуйте! Я ИИ-помощник по найму. Расскажу всё как есть. Что для вас в новой работе важнее всего?', at: at(1) },
-      { role: 'user', content: truck ? 'Чтобы дома нормально бывать' : 'Чтобы на ремонт свои не тратить', at: at(2) },
-      { role: 'assistant', content: `${truck ? 'Понимаю. У нас после рейса 10 дней подряд дома, а маршрут известен за неделю.' : 'Тогда вам у нас будет спокойнее: ремонт и обслуживание машины оплачивает компания.'} Какая категория прав у вас открыта? Ответы увидит менеджер.`, at: at(3) },
-      { role: 'user', content: truck ? 'CE' : 'B, C', at: at(4) },
-      { role: 'assistant', content: 'Хорошо. Сколько лет за рулём?', at: at(5) },
-    ];
-    const ready = ['Хоть завтра', 'Через неделю', 'После 1-го числа'][i % 3], need = truck ? 2 : 3;
-    const form = [
-      ['Вакансия', truck ? 'фура' : 'такси'], ['Категория прав', truck ? 'CE' : 'B, C'],
-      ['Водительский стаж', `${years} ${years === 1 ? 'год' : years < 5 ? 'года' : 'лет'}${truck ? ' на фуре' : ''}`, years >= need, `нужно от ${need}`],
-      ['Город проживания', ['Бишкек', 'Ош', 'Токмок'][i % 3]], ['Лишение прав за последние 2 года', revoked ? 'было в прошлом году' : 'не было', !revoked, 'не должно быть'], ['Когда готов выйти', ready],
-    ].map(([label, answer, fine = true, why = ''], n) => ({ id: -n - 1, label, answer, fits: fine ? 'yes' : 'no', why: fine ? '' : why }));
-    const person = { id: `demo-${i + 1}`, name, real_name: '', username: '', note: truck ? 'Важно: чаще быть дома' : 'Важно: не платить за ремонт машины', phones: '[]', profile: JSON.stringify(form.slice(0, 2)), created_at: came, messages: talk, source: '' };
-    if (fate === 'full') {
-      talk.push({ role: 'user', content: form[2].answer, at: at(8) }, { role: 'assistant', content: 'Спасибо. Где вы живёте и когда готовы выйти?', at: at(9) },
-        { role: 'user', content: `${form[3].answer}, ${ready.toLowerCase()}. ${name}, [телефон 1]`, at: at(14) }, { role: 'assistant', content: 'Спасибо! Передал анкету менеджеру, он свяжется с вами.', at: at(15) });
-      Object.assign(person, { real_name: name, phones: JSON.stringify([phone]), profile: JSON.stringify(form) });
-      const verdict = form.some((a) => a.fits === 'no') ? 'no' : 'yes', events = [{ stage: 'new', author: 'бот', at: at(15) }];
-      let status = 'new', won_at = null;
-      if (i < 26 && verdict === 'no') { status = 'lost'; events.push({ stage: 'lost', author: 'Менеджер', at: at(300) }); }
-      if (i < 26 && verdict === 'yes') {
-        status = 'work';
-        events.push({ stage: 'work', author: 'Менеджер', at: at(200) });
-        if (i < 20 && i % 4 !== 3) { status = 'paid'; won_at = came + (3 + random() * 4) * DAY; events.push({ stage: 'paid', author: 'Менеджер', at: won_at }); }
+    const uk=i%2===1, years=1+Math.floor(random()*12), route=i%3===1?'Трансфер':'Междугородний автобус';
+    const fate = ['full','full','quiet','full','full','ask','full','quiet'][i%8];
+    const city=['Прага','Львів','Берлин','Варшава','Краков','Відень'][i%6];
+    const talk=[];
+    const say=(role,ru,ua,min)=>talk.push({role,content:uk?ua:ru,at:at(min)});
+    say('user','Здравствуйте! Интересуют пассажирские рейсы.','Вітаю! Цікавлять пасажирські рейси.',0);
+    say('assistant','Здравствуйте! Я ИИ-помощник по найму. Какой у вас опыт?','Вітаю! Я ШІ-помічник із найму. Який у вас досвід?',1);
+    say('user',`Пассажирские рейсы, ${years} г. за рулём автобуса.`,`Працюю на автобусі, досвід — ${years} р.`,3);
+    say('assistant','Какой график вам подходит?','Який графік вам підходить?',4);
+    const form=[
+      ['Вакансия',route],['Категория прав','D'],['Опыт с пассажирами',`${years} г.`,years>=2,'меньше двух лет'],
+      ['Город',city],['Возможность ночных смен',i%11===6?'Нет':'Да',i%11!==6,'нужен дневной график']
+    ].map(([label,answer,fine=true,why=''],n)=>({id:-n-1,label,answer,fits:fine?'yes':'no',why:fine?'':why}));
+    const person={id:`demo-${i+1}`,name,real_name:'',username:'',note:'Связь только в чате',phones:'[]',
+      profile:JSON.stringify(fate==='ask'?[]:form.slice(0,2)),created_at:came,messages:talk,source:''};
+    if(fate==='full') {
+      say('user',`${name}, ${city}. Категория D, предпочтительно днём. Пишите здесь.`,`${name}, ${city}. Категорія D, бажано вдень. Пишіть тут.`,8);
+      say('assistant','Передал анкету менеджеру. Продолжим в чате.','Передав анкету менеджеру. Продовжимо в чаті.',10);
+      Object.assign(person,{real_name:name,profile:JSON.stringify(form)});
+      const verdict=form.some(a=>a.fits==='no')?'no':'yes';
+      const events=[{stage:'form',author:'бот',at:at(10)}];
+      let status='form',won_at=null;
+      if(i<26) {
+        status=verdict==='no'?'lost':i<20 && i%4!==3?'paid':['work','documents','contract','ready'][i%4];
+        if(status==='paid') won_at=Math.min(now-500,came+3*DAY);
+        events.push({stage:status,author:'Менеджер',at:won_at||at(70)});
       }
-      person.lead = { name, contact: phone, items: form.map((a) => `${a.label}: ${a.answer}`).join('\n'), answers: JSON.stringify(form), verdict, status, won_at, at: at(15), events };
-    } else if (fate === 'ask') {
-      talk.push({ role: 'user', content: 'А бензин за чей счёт?', at: at(7) }, { role: 'assistant', content: 'Уточню у менеджера и сразу вам напишу.', at: at(8) });
-      person.question = { text: 'За чей счёт бензин?', at: at(8), open: i > 15, alerted: true };
-      if (!person.question.open) talk.push({ role: 'assistant', content: 'Бензин за счёт компании.', owner: true, author: 'Менеджер', at: at(40) });
-    }
-    if (fate === 'quiet') person.reminders = silence({ i, now, talk, at, about: truck ? 'чаще быть дома' : 'ремонт не за свой счёт', words: truck ? ['После рейса у нас 10 дней подряд дома. Сколько лет вы уже на фуре?', 'Маршрут на месяц известен заранее. Рассказать, как проходит первый рейс?'] : ['Ремонт и обслуживание машины оплачивает компания. Какой у вас стаж?', 'Машину можно забирать домой. Вам удобнее дневные смены или ночные?'], reason: 'нашёл другую работу', back: 'Да, интересно. А когда можно подъехать?' });
+      person.lead={name,contact:'Только в чате',items:form.map(a=>`${a.label}: ${a.answer}`).join('\n'),answers:JSON.stringify(form),verdict,status,won_at,at:at(10),events};
+    } else if(fate==='ask') {
+      say('user','Где принимают автобус перед сменой?','Де приймають автобус перед зміною?',7);
+      say('assistant','Уточню место у диспетчера.','Уточню місце в диспетчера.',8);
+      person.question={text:'Где начинается смена?',at:at(8),open:i>15,alerted:true};
+    } else person.reminders=silence({i,now,talk,at,about:'График рейсов',words:uk?['Залишилися питання щодо графіка?','Можемо продовжити тут.']:['Остались вопросы о графике?','Можно продолжить здесь.'],reason:'пауза',back:'График'});
     person.last_at = talk.at(-1).at;
     return person;
   });

@@ -1,3 +1,10 @@
 node_modules/
 data/
 .env
+.env.*
+!.env.example
+.runtime/
+*.log
+*.zip
+.DS_Store
+drivers-*.html
