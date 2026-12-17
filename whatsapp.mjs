@@ -2,10 +2,10 @@
 // секреты и профиль Chrome остаются локально. Нет маршрута «по умолчанию» в Telegram.
 import { createHash, randomBytes } from 'node:crypto';
 import { DbError, clients, inbox, messages, save, saveSecrets, secrets, state } from './store.mjs';
-import { checkedPolicy, connected, routeProblem, waId, waLive, waOnline, waState } from './business.mjs';
-import { forgetWaiting } from './business-inbox.mjs';
+import { checkedPolicy, routeProblem, waId, waLive, waOnline, waState } from './business.mjs';
+import { forgetCandidate, forgetWaiting, protectiveRequest } from './business-inbox.mjs';
 import { createQueue } from './incoming.mjs';
-import { inOrder, out } from './core.mjs';
+import { inOrder, interruptReminder, out } from './core.mjs';
 import { notifyWorker } from './telegram.mjs';
 import { challenge, checkNumber, cloudConfig, cloudDownload, cloudEvents, cloudPeer, cloudSend, phone, signed } from './whatsapp-cloud.mjs';
 import { removeProfile, webClient, webSession } from './whatsapp-web.mjs';
@@ -58,7 +58,7 @@ async function send(person,text,manual=false,prompt=false) {
     }
     const w=state.whatsapp, peer=latest.business.peer;
     if (!current(w) || w.id!==latest.business.connection || !validPeer(peer,w) ||
-        (prompt && latest.business.policy!==w.policy)) throw new DbError('Проверьте номер и условия WhatsApp.');
+        (prompt && (latest.business.policy!==w.policy || person.business.policy!==w.policy))) throw new DbError('Проверьте номер и условия WhatsApp.');
     try {
       const key=w.mode==='cloud' ? await cloudSend(cloud(w),peer,part) : await web.send(peer,part);
       ids.push(numberOf(key));
@@ -74,8 +74,27 @@ out.whatsapp=(person,m)=>{
   if (m.files?.length) throw new DbError('Для WhatsApp отправьте текст или ответьте с рабочего телефона.');
   return send(person,m.content,m.owner);
 };
+// Статус иногда приходит ещё до возврата HTTP-ответа и записи исходящего
+// идентификатора в БД. Повторяем сверку после сохранения этого идентификатора.
+const earlyFailures=new Map();
+const failureKey=(connection,id,mid)=>JSON.stringify([connection,id,mid]);
+const failedNotice=(person,mid)=>earlyFailures.get(failureKey(person.business.connection,person.id,mid))>Date.now();
+function applyFailure(connection,id,mid) {
+  return inOrder('wa-business',async()=>{
+    const person=await messages.waFailed(id,mid,connection);
+    if (!person) return;
+    forgetCandidate(id);
+    interruptReminder(id);
+    if (!person.business.revoked) await notifyWorker(person,'WhatsApp не доставил сообщение. Проверьте диалог и ответьте вручную.');
+  });
+}
+out.waDelivered=async(person,ids)=>{
+  const failed=ids.filter(mid=>failedNotice(person,mid));
+  for (const mid of failed) await applyFailure(person.business.connection,person.id,mid);
+  return !failed.length;
+};
 const queue=createQueue({
-  order:'wa-business',channel:'whatsapp',validPeer,failure,notify:notifyWorker,
+  order:'wa-business',channel:'whatsapp',validPeer,failure,failedNotice,notify:notifyWorker,
   part:m=>({from:m.message_id,...m.part,...(m.part.kind?{load:()=>downloadWhatsApp(m.part.id)}:{})}),
   load:downloadWhatsApp,notice:(person,text)=>send(person,text,false,true)
 });
@@ -89,24 +108,29 @@ function accept(update) {
   return queue.handleBusiness(update,event);
 }
 export async function replayWhatsApp() {
-  if (!waOnline() || state.mode!=='hiring') return;
-  for (const update of await inbox.all(true)) accept(update);
+  if (!waOnline()) return;
+  for (const update of await inbox.all(true)) if (state.mode==='hiring' || update.safetyOnly) accept(update);
 }
 
 // Запись в inbox до подтверждения webhook. При повторной доставке этого же
 // события putWhatsApp вернёт undefined даже после перезапуска процесса.
-async function receive(w,item) {
-  if (!current(w) || !w.confirmed || state.mode!=='hiring') return;
+async function receive(w,item,receivedAt=Date.now()) {
+  if (!current(w) || !w.confirmed) return;
   const {peer,key,mine,date,action='message'}=item;
   if (!validPeer(peer,w) || peer===w.account || typeof key!=='string' || !key || key.length>600) return;
   const message_id=numberOf(key);
   if (item.failed) {
     failure();
-    await messages.waFailed(waId(w.account,peer),message_id);
+    const id=waId(w.account,peer);
+    if (earlyFailures.size>=4096) earlyFailures.delete(earlyFailures.keys().next().value);
+    earlyFailures.set(failureKey(w.id,id,message_id),Date.now()+60_000);
+    await applyFailure(w.id,id,message_id);
     return;
   }
   if (!Number.isSafeInteger(date) || date<w.started || date>Date.now()/1000+60) return;
   const part={...item.part};
+  const safetyOnly=state.mode!=='hiring';
+  if (safetyOnly && (mine || !protectiveRequest(part.text || part.caption))) return;
   if (part.kind) {
     if (typeof part.id!=='string' || !part.id || part.id.length>700) return;
     part.id=w.id+'/'+part.id;
@@ -118,6 +142,8 @@ async function receive(w,item) {
   };
   const event=action==='delete'?{deleted_business_messages:{...m,message_ids:[message_id]}}:
     action==='edit'?{edited_business_message:m}:{business_message:m};
+  event.receivedAt=receivedAt;
+  if (safetyOnly) event.safetyOnly=true;
   const receipt=hash(JSON.stringify([w.id,peer,!!mine,action,key,action==='edit'?part.text || part.caption:'']));
   const update=await inbox.putWhatsApp(receipt,event);
   if (!mine && update) waLive.lastIn=Date.now();
@@ -125,6 +151,7 @@ async function receive(w,item) {
 }
 
 export async function webhook(req,res) {
+  const receivedAt=Date.now();
   const reply=(code,body='')=>{
     res.writeHead(code,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
     res.end(body);
@@ -153,7 +180,7 @@ export async function webhook(req,res) {
   if (w.confirmed && !waOnline()) return reply(503);
   for (const event of cloudEvents(body,config)) {
     if (!w.hooked) { w.hooked=true; await save(); }
-    await receive(w,event);
+    await receive(w,event,receivedAt);
   }
   return reply(200,'OK');
 }
@@ -178,7 +205,7 @@ async function startWeb(w,makeClient) {
     const client=await makeClient(w.id);
     if (!ours()) return;
     web=webSession(client,{
-      enabled:()=>ours() && connected(w.id),
+      enabled:()=>ours() && waOnline() && state.whatsapp.confirmed,
       async qr(code) {
         if (!ours()) return;
         const version=++qrVersion;

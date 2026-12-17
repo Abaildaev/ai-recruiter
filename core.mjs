@@ -4,6 +4,7 @@ import { atomic, callbacks, clients, feed, leads, messages, proposals, questions
 import { ALL_KINDS } from './mode.mjs';
 import { canReplyUntil, isWork, isWhatsApp, waOnline, needsVerification, routeProblem, authorized } from './business.mjs';
 import { preferences,language,chatLanguage } from './dialogue.mjs';
+import { formChoice } from './applicant.mjs';
 import { daytimeAt, nextSlot, noFollowUp, reminderOptOut } from './followups.mjs';
 import { ABOUT_VACANCY, askRecruiter, askReminder, asks, askSeller, askTeacher, dictated, hear, hideDocuments, isSums, gaps, joinQuestions, judge, label, related, covered, rewords, vacancyWords, look, modelReady, ModelError, money, ofShop, PHONE, phoneKey, planText, verdictOf, VOICE_BYTES, VOICE_SECONDS } from './brain.mjs';
 
@@ -315,8 +316,9 @@ export async function ownerSays(id, text, origin, author = '', files = [], quest
     if (isWork(id)) await takeOver(id);
     else if (hiring()) { interruptReminder(id); await reminders.endCycle(id); }
     await inOrder(isWork(id) ? 'human-'+id : id, async () => {
-      await deliver(await clients.get(id), text, true, author, files);
-      if (isWork(id)) await clients.handled(id);
+      const client=await clients.get(id);
+      await deliver(client, text, true, author, files);
+      if (isWork(id)) await clients.handled(id,client.handoff);
       await (question ? questions.close(question) : questions.closeAll(id)); // вопрос закрыт, только когда ответ дошёл
     });
     return '';
@@ -458,6 +460,7 @@ async function deliver(client, text, owner = false, author = '', files = [], rem
   return transmit(client, message);
 }
 async function transmit(client, message) {
+  let sending=false;
   try {
     if (!await stillAssigned(client,message.owner)) {
       await messages.update(message.id,{cancelled:true});
@@ -465,10 +468,23 @@ async function transmit(client, message) {
     }
     const send=isWhatsApp(client.id) ? out.whatsapp : out.client;
     if (!send) throw new DbError('Канал связи не подключён.');
+    sending=true;
     const delivered=await send(client, { ...message, content: showPhones(client, message.content) });
     await messages.update(message.id, { failed: false, ...(delivered?.businessIds ? {business_ids:delivered.businessIds} : {}) });
+    if (isWhatsApp(client.id) && delivered?.businessIds &&
+        await out.waDelivered?.(client,delivered.businessIds)===false) {
+      throw new DbError('WhatsApp сообщил об ошибке доставки. Проверьте чат.');
+    }
   } catch (err) {
-    if (err instanceof DbError) await messages.update(message.id,{cancelled:true});
+    if (sending && isWhatsApp(client.id)) {
+      // При немедленной ошибке канала нет внешнего ID. Сообщение остаётся в журнале
+      // со статусом failed. Если его уже обработал webhook, повторной задачи не будет.
+      const person=await messages.waFailed(client.id,null,client.business.connection,message.id,client.handoff);
+      if (person) {
+        interruptReminder(client.id);
+        await tellOwner('WhatsApp не подтвердил доставку. Проверьте чат и ответьте вручную.',{client:client.id});
+      }
+    } else if (err instanceof DbError) await messages.update(message.id,{cancelled:true});
     if (!isWork(client.id) && (err.code === 403 || (err.code === 400 && !message.owner))) await clients.update(client.id, { blocked: true }); // человек закрыл бота
     throw err;
   }
@@ -567,7 +583,7 @@ export function clientMessage(id, input, updates = [], fence = {}) {
     const stopped = !isScenario(id) && (Boolean(routeProblem(client)) || epoch!==state.automationEpoch ||
       (fence.handoff != null && fence.handoff!==client.handoff));
     const limit = stopped || client.paused ? '' : await overLimit(id); // когда разговор ведёт сотрудник, модель не тратится
-    const { lines, files, unclear } = await read(client, typeof input === 'string' ? [{ text: input }] : input, Boolean(limit) || client.paused || stopped);
+    const { lines, files, unclear } = await read(client, typeof input === 'string' ? [{ text: input }] : input, Boolean(limit) || client.paused || stopped || missingOffer(id));
     if (isWork(id)) {
       const current=await clients.get(id);
       if (!authorized(current) || current.business.consent!==client.business.consent) return;
@@ -576,6 +592,11 @@ export function clientMessage(id, input, updates = [], fence = {}) {
     if (!saved) return;
     const text=saved.content;
     const pref=hiring() ? preferences(text) : null;
+    const choice=hiring() && formChoice(text);
+    if (choice && client.no_form!==(choice==='decline')) {
+      client.no_form=choice==='decline';
+      await clients.update(id,{no_form:client.no_form});
+    }
     const noReminders=hiring() && reminderOptOut(text);
     const optOut=noReminders || pref?.noContact;
     // Явный выбор кандидата действует даже при перехвате или сбое модели.
@@ -659,7 +680,7 @@ const phoneLine = (client, text = '') => hiring() && client.no_phone ? `\nСвя
 const WHEN = /\[телефон \d+\]|\d{1,2}[:.]\d\d|\d[\d\s-]{5,}\d|(?<![а-яё])через (?:\S+ )?(?:минут|час|полчаса)|полчаса|сейчас|срочно|ноч[ьи]|любое время|(?<![а-яё])(?:после|до|с|в|к) (?:\d{1,2}(?!\d)|(?:одного|двух|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|десяти|обеда)(?![а-яё]))|(?<![а-яё])(?:сегодня|завтра|послезавтра|утр|дн[её]м|вечер|обед|понедельник|вторник|сред[уы]|четверг|пятниц|суббот|воскресень|не звон|не набир|писать|сообщени)/gi;
 const calls = (note = '') => [...new Set((note || '').split(/(?<=[.!?…])\s+/).filter((s) => CONTACT.test(s)).flatMap((s) => ['звонок', ...(s.toLowerCase().replace(/(\d{1,2})[:.]00/g, '$1').match(WHEN) || [])]))].sort().join('|');
 // again: перед этим человеком уже извинились, теперь DeepSeek снова отвечает. Вернёт true, если ответить получилось.
-const missingOffer = (id) => secrets.telegram && !isTest(id) && !rules.all().some(r => r.kind === (hiring() ? 'vacancy' : 'product'));
+const missingOffer = (id) => (isWork(id) || secrets.telegram) && !isTest(id) && !rules.all().some(r => r.kind === (hiring() ? 'vacancy' : 'product'));
 async function answer(client, files = [], again = false) {
   client=withEpoch(client,client.automationEpoch ?? state.automationEpoch);
   if (!await stillAssigned(client)) return false;
@@ -669,12 +690,13 @@ async function answer(client, files = [], again = false) {
   const personal=isWork(id) && await callbacks.appointment(id);
   if (personal) planned.push({...personal,about:'передать сотруднику задачу связаться лично'});
   const uk=hiring() && chatLanguage(history,client)==='uk';
-  if (missingOffer(id)) {
+  const referToOwner=async()=>{
     if (again) return false;
     if (!open.some(q => q.text === said)) await askOwner(client, said, 'Сначала добавьте реальные данные в базу знаний.', files);
     await deliver(client, uk?'Вітаю! Я ШІ-помічник. Умови ще не підтверджено. Передав запитання менеджеру.':'Здравствуйте! Я ИИ-помощник. Пока нет подтверждённых условий. Передал ваш вопрос менеджеру.');
     return true;
-  }
+  };
+  if (missingOffer(id)) return referToOwner();
   // Во время сбоя человек мог спросить несколько раз, и все вопросы ушли владельцу. Сейчас бот ответит на них сам.
   const lost = new Set([said, ...history.filter((m, i) => m.role === 'user' && history[i + 1]?.role === 'assistant' && isSorry(history[i + 1].content)).map((m) => m.content)]);
   const openQuestions = open.filter((q) => !again || !lost.has(q.text)).map((q) => q.text);
@@ -696,6 +718,7 @@ async function answer(client, files = [], again = false) {
     if (!again && !isWork(id)) await toOwner(client, said, files);
     return true;
   } // пока бот думал, владелец взял разговор на себя
+  if (missingOffer(id)) return referToOwner();
   for (const q of again ? open.filter((x) => lost.has(x.text)) : []) await questions.close(q.id); // владельцу его отправили только из-за сбоя
 
   let { reply } = result;
@@ -707,8 +730,8 @@ async function answer(client, files = [], again = false) {
   // Вместе с номером человек сказал, когда и как с ним связаться, а в заметку это не попало: дописываем его словами.
   const how = hiring() && /\[телефон \d/.test(said) ? (said.match(/(?<![а-яё])(?:после|до|с|в) \d{1,2}(?![\d%])|вечер|утр[оа]|обед|в[оа]тс[аэ]пп?|whats?app|не звон/gi) || []).map((x) => x.toLowerCase()) : [], written = `${result.note || noted}`.toLowerCase(), hours = how.some((x) => /\d/.test(x));
   const missed = how.filter((x) => (/\d/.test(x) ? ![0, 12].some((n) => new RegExp(`(?<!\\d)${Number(x.match(/\d+/)[0]) + n}(?!\\d)`).test(written)) : !(hours && /вечер|утр|обед/.test(x)) && !written.includes(x.slice(0, 4))));
-  if (missed.length) result.note = `${result.note || noted} Его слова: «${said.slice(0, 200)}»`.trim();
-  if (result.note) await clients.update(id, { note: result.note });
+  if (missed.length && !result.noForm) result.note = `${result.note || noted} Его слова: «${said.slice(0, 200)}»`.trim();
+  if (result.note && !result.noForm) await clients.update(id, { note: result.note });
   if (result.lead) await saveLead(client, result.lead, lead);
   if (result.noPhone) client.no_phone=true;
   if (result.profile) await clients.update(id, { profile: result.profile, real_name: result.name, ...(result.noPhone ? { no_phone: true } : {}) });
@@ -1004,6 +1027,7 @@ async function prepareReminder(reminder, { force = false, now = Date.now() },job
   if (current?.status !== 'waiting' || current.due !== reminder.due) return;
   if (!text || (series && !state.remind && !force)) return reminders.update(reminder.id, { status: text ? 'cancelled' : 'failed', done_at: now });
   if (!await stillAssigned(client)) return unassigned();
+  if (missingOffer(client.id)) return reminders.update(reminder.id,{status:'skipped',why:'Нет подтверждённых условий',done_at:now});
   if (job.cancelled || !await reminders.claim(reminder)) return;
   if (job.cancelled) return reminders.finish(reminder.id,'cancelled',now);
   try {

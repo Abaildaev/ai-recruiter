@@ -116,6 +116,80 @@ test('Рабочая привязка требует подтверждения 
   assert.equal(requests.length,0);
 });
 
+test('Отрицание согласия отличается от возражения к графику, просьбы о менеджере и вопроса об условиях',()=>{
+  for (const text of ['Я не даю согласия на обработку моих данных.','Я не згоден на обробку моїх даних',
+    'Больше не пишите, я передумал','Я не даю згоди на зберігання даних','Будь ласка, більше не пишіть мені',
+    'Я не согласна на передачу данных','Я не дозволяю передавати дані','Прекратите мне писать.']) {
+    assert.equal(business.choice(text,true),'stop',text);
+  }
+  for (const text of ['Оператор, пожалуйста','Потрібна людина','Покличте менеджера','Нужен живой человек',
+    'Будь ласка, з’єднайте з оператором','Менеджер!','Я хочу поговорить с сотрудником']) {
+    assert.equal(business.choice(text,true),'human',text);
+  }
+  for (const text of ['Я не согласен на такой график','Не згодна з оплатою','Кто мой менеджер?']) {
+    assert.equal(business.choice(text,true),'message',text);
+  }
+  assert.equal(business.choice('Согласен?',false),'message');
+});
+
+test('Перестановка слов в отказе, просьба об удалении и вопрос о процедуре',()=>{
+  for (const text of ['Я не хочу, чтобы вы обрабатывали мои данные','Не используйте мои данные',
+    'Мои данные не храните','Я передумал и отзываю согласие','Согласие отзываю',
+    'Согласия на обработку данных не даю','Я против обработки моих данных',
+    'Не хочу щоб ви обробляли мої дані','Не даю згоду на збір даних',
+    'Прошу больше со мной не связываться','Не хочу больше получать сообщения']) {
+    assert.equal(business.choice(text,true),'stop',text);
+  }
+  for (const text of ['Прошу удалить информацию обо мне','Видаліть інформацію про мене','Прошу удалить мои персональные данные']) {
+    assert.equal(business.choice(text,true),'stop',text);
+    assert.equal(business.erasureRequested(text),true,text);
+  }
+  for (const text of ['Как удалить мои данные?', 'Мне надо узнать, как удалить мои данные']) {
+    assert.equal(business.choice(text,true),'human',text);
+    assert.equal(business.erasureRequested(text),false,text);
+  }
+  for (const text of ['Не згоден на такий графік','Я не против обработки данных',
+    'Я не согласен на оплату раз в месяц','Я не хочу давать номер телефона, давайте здесь']) {
+    assert.equal(business.choice(text,true),'message',text);
+  }
+});
+
+test('Telegram не подтвердил отправку условий, последующее согласие не открывает доступ',async()=>{
+  failure='send';
+  await incoming('Когда работает офис?');
+  failure='';
+  await incoming('Согласен');
+  await settle();
+  const person=await clients.get(id);
+  assert.equal(requests.length,0);
+  assert.equal(texts().length,1);
+  assert.equal(person.business.request,'human');
+  assert.ok(person.paused && !business.authorized(person) && !person.business.prompted);
+});
+
+test('В режиме продаж Telegram принимает отзыв и просьбу об удалении только для прежнего диалога',async()=>{
+  await optIn();
+  const sent=texts().length,calls=requests.length, person=await clients.get(id);
+  await reminders.add(id,'asked','Завтра',Date.now()+86400000);
+  await store.setMode('sales');
+  try {
+    await incoming('Стоп',{business_connection_id:'foreign'});
+    await incoming('Обычное сообщение');
+    await incoming('Стоп',{from:{id:peer+1},chat:{id:peer+1,type:'private'}});
+    const event=await incoming('Я не даю згоди на обробку. Видаліть мої дані.');
+    await tg.accept(event);
+    assert.equal(await clients.get(id),undefined);
+  } finally { await store.setMode('hiring'); }
+  const result=await clients.get(id);
+  assert.equal(await clients.get(business.workId(profile,peer+1)),undefined);
+  assert.equal(result.handoff,person.handoff+1);
+  assert.ok(result.paused && !business.authorized(result));
+  assert.deepEqual(await reminders.waiting(id),[]);
+  assert.equal((await store.questions.open(id)).length,1);
+  assert.equal(texts().length,sent);
+  assert.equal(requests.length,calls);
+});
+
 test('Согласие до передачи текста, обработка исходного вопроса и отправка только от рабочего аккаунта',async()=>{
   await incoming('Когда работает офис?');
   assert.equal(requests.length,0);

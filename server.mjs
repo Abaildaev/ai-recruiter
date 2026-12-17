@@ -6,11 +6,13 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { lockDataDirectory } from './server-lock.mjs';
 
 const envFile = fileURLToPath(new URL('./.env', import.meta.url));
 if (existsSync(envFile)) process.loadEnvFile(envFile); // ключи можно положить в файл .env рядом с программой
 
 const store = await import('./store.mjs');
+lockDataDirectory(store.DIR);
 const {advertLink}=await import('./business.mjs');
 const { clients, leads, messages, questions, rules, save, saveSecrets, secrets, stages, state, t, users } = store;
 const { asks, checkKey, cleanSteps, copyOut, hear, VOICE_BYTES, currency, ModelError, PLAN_MAX } = await import('./brain.mjs');
@@ -450,9 +452,14 @@ const server = http.createServer((req, res) => {
 
 // Ключи из .env берём только при первом запуске: дальше главнее то, что введено или убрано на странице.
 if (!secrets.deepseek && process.env.DEEPSEEK_API_KEY && !secrets.out?.deepseek) { secrets.deepseek = process.env.DEEPSEEK_API_KEY.trim(); saveSecrets(); }
-for (let pause = 2000; !ready; pause = Math.min(pause * 2, 60000)) {
+for (let pause = 2000, opened = false; !ready; pause = Math.min(pause * 2, 60000)) {
   try {
-    await store.open({pauseNew:true});
+    // При ошибке подключения из .env повторяем только перенос. Открывать
+    // второй экземпляр PGlite на тех же файлах нельзя даже внутри процесса.
+    if (!opened) {
+      await store.open({pauseNew:true});
+      opened = true;
+    }
     if (store.dbStatus().kind === 'local' && process.env.DATABASE_URL && !secrets.out?.database && await store.connectRemote(process.env.DATABASE_URL) === 'both') {
       console.error('база: данные бота есть и здесь, и в базе из DATABASE_URL. Работаю со здешними. Подключите базу в «Настройках», чтобы выбрать.');
     }

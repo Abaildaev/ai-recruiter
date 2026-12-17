@@ -95,6 +95,19 @@ const incoming=async(...items)=>{
   await settle();
 };
 const optIn=async()=>{await incoming('Когда работает офис?');await incoming('Согласен');};
+const failedStatus=(key=outgoing.at(-1).id)=>hook(payload({statuses:[{id:key,status:'failed',recipient_id:peer}]}));
+async function withFollowUp() {
+  await cloud();
+  Object.assign(state,{remind:true,dayFrom:0,dayTo:24});
+  model=()=>({reply:'Офис открыт по будням. Когда Вам удобно приехать?'});
+  await optIn();
+  assert.ok((await store.reminders.waiting(id)).length);
+  assert.ok((await store.callbacks.list()).some(c=>c.client===id));
+}
+async function noFollowUps() {
+  assert.deepEqual(await store.reminders.waiting(id),[]);
+  assert.ok(!(await store.callbacks.list()).some(c=>c.client===id));
+}
 beforeEach(async()=>{
   peer=String(15550100000+(++serial));
   id=biz.waId(account,peer);
@@ -263,6 +276,138 @@ test('Ошибка доставки от Meta видна в CRM. Нет слеп
   assert.equal(outgoing.length,count);
 });
 
+test('Нельзя дать согласие в одном пакете с первым откликом, если Meta вернула 503',async()=>{
+  await cloud();
+  failSend=true;
+  await incoming('Здравствуйте','Согласен');
+  const person=await clients.get(id);
+  assert.equal(calls.length,0);
+  assert.equal(outgoing.length,1);
+  assert.ok(!biz.authorized(person) && !person.business.prompted && person.paused);
+  assert.equal(person.business.request,'human');
+});
+
+test('Первый отклик и согласие в одном webhook приходят раньше условий даже при успешной отправке',async()=>{
+  await cloud();
+  await incoming('Вакансия','Согласен');
+  const person=await clients.get(id);
+  assert.equal(calls.length,0);
+  assert.equal(outgoing.length,1);
+  assert.ok(!biz.authorized(person) && person.business.prompted);
+  await incoming('Согласен');
+  assert.ok(biz.authorized(await clients.get(id)));
+  assert.equal(calls.length,1);
+});
+
+test('За пределами окна отправки пропущенный запрос не даёт права обрабатывать ответ',async()=>{
+  await cloud();
+  state.whatsapp.started=now()-100000;
+  await incoming(text('Отклик',{timestamp:String(now()-90000)}));
+  assert.equal(outgoing.length,0);
+  await incoming('Согласен');
+  assert.equal(calls.length,0);
+  assert.equal(biz.authorized(await clients.get(id)),false);
+  assert.match(outgoing.at(-1).text.body,/Согласен/);
+});
+
+test('Отрицательный статус запроса согласия снимает разрешение и все запланированные отправки',async()=>{
+  await withFollowUp();
+  const count=calls.length;
+  await failedStatus(outgoing[0].id);
+  await incoming('Согласен');
+  const person=await clients.get(id);
+  assert.ok(!biz.authorized(person) && !person.business.prompted && !person.business.promptId);
+  assert.equal(person.business.request,'human');
+  assert.ok(person.paused);
+  assert.equal(calls.length,count);
+  await noFollowUps();
+});
+
+test('Отказ в доставке старого ответа не ставит чат на паузу, для последнего достаточно одного перехвата',async()=>{
+  await cloud();
+  await optIn();
+  const old=outgoing.at(-1).id;
+  await incoming('А завтра?');
+  await failedStatus(old);
+  assert.ok((await messages.recent(id,4))[1].failed);
+  const before=await clients.get(id);
+  assert.equal(before.paused,false);
+  await failedStatus();
+  await failedStatus();
+  const person=await clients.get(id);
+  assert.ok(person.paused);
+  assert.equal(person.business.request,'human');
+  assert.equal(person.handoff,before.handoff+1);
+  await incoming('Стоп');
+  await failedStatus(outgoing[0].id);
+  assert.equal((await clients.get(id)).business.request,'stop');
+});
+
+for (const trigger of ['Стоп','Не напоминайте','Оператор, пожалуйста','failed']) {
+  test('Во время продаж отменяются напоминания рекрутёра · '+trigger,async()=>{
+    await withFollowUp();
+    const before=await clients.get(id), count=calls.length, sent=outgoing.length;
+    await store.setMode('sales');
+    try {
+      await incoming('Обычное сообщение');
+      if (trigger==='failed') await failedStatus();
+      else {
+        const event=text(trigger);
+        await incoming(event,event);
+      }
+      assert.equal(await clients.get(id),undefined);
+    } finally { await store.setMode('hiring'); }
+    const person=await clients.get(id), silent=trigger==='Не напоминайте';
+    assert.equal(person.handoff,before.handoff+1);
+    assert.equal(person.paused,!silent);
+    assert.equal(person.silent,silent);
+    assert.equal(biz.authorized(person),trigger!=='Стоп');
+    if (!silent) assert.equal(person.business.request,trigger==='Стоп'?'stop':'human');
+    if (trigger==='failed') assert.ok((await messages.recent(id,1))[0].failed);
+    assert.equal(calls.length,count);
+    assert.equal(outgoing.length,sent);
+    await noFollowUps();
+  });
+}
+
+for (const target of ['условия','ответ','ручное сообщение']) {
+  test('Meta присылает failed раньше подтверждения HTTP · '+target,async()=>{
+    await cloud();
+    if (target!=='условия') await incoming('Когда работает офис?');
+    if (target==='ручное сообщение') await incoming('Согласен');
+    const base=globalThis.fetch;
+    globalThis.fetch=async(url,opts)=>{
+      const response=await base(url,opts);
+      if (new URL(url).pathname.endsWith('/messages')) await failedStatus();
+      return response;
+    };
+    try {
+      if (target==='ручное сообщение') assert.ok(await core.ownerSays(id,'Здравствуйте','web'));
+      else await incoming(target==='условия'?'Вакансия':'Согласен');
+    } finally { globalThis.fetch=base; }
+    const person=await clients.get(id);
+    assert.ok(person.paused);
+    assert.equal(person.business.request,'human');
+    if (target==='условия') assert.ok(!person.business.prompted && !biz.authorized(person));
+    else assert.ok((await messages.recent(id,1))[0].failed);
+    await noFollowUps();
+  });
+}
+
+for (const manual of [true,false]) {
+  test('Сразу после 503 нужен сотрудник · '+(manual?'ручное сообщение':'ответ ИИ'),async()=>{
+    await withFollowUp();
+    failSend=true;
+    if (manual) assert.ok(await core.ownerSays(id,'Уточню','web'));
+    else await incoming('В субботу можно?');
+    const person=await clients.get(id);
+    assert.ok(person.paused);
+    assert.equal(person.business.request,'human');
+    assert.ok((await messages.recent(id,1))[0].failed);
+    await noFollowUps();
+  });
+}
+
 class TestWeb extends EventEmitter {
   info={wid:{_serialized:account+'@c.us'}};
   async initialize() { this.emit('qr','offline synthetic test qr'); }
@@ -340,6 +485,30 @@ test('QR — отзыв согласия в правке, обрыв соеди�
   wrong.emit('ready');
   await until(()=>wa.ownerSettings().status==='offline');
   assert.equal(state.whatsapp.account,account);
+});
+
+test('QR продолжает принимать явный отзыв согласия в режиме продаж',async()=>{
+  const device=await linked();
+  for (const [body,count] of [['Какой график?',1],['Согласен',2]]) {
+    device.emit('message_create',device.message(body));
+    await until(()=>outgoing.length===count);
+    await settle();
+  }
+  const before=calls.length;
+  await store.reminders.add(id,'asked','Проверить график',Date.now()+86400000);
+  await store.setMode('sales');
+  try {
+    biz.waLive.lastIn=0;
+    device.emit('message_create',device.message('Я не згоден на обробку моїх даних'));
+    await until(()=>biz.waLive.lastIn>0);
+    await settle();
+  } finally { await store.setMode('hiring'); }
+  const person=await clients.get(id);
+  assert.ok(person.paused && !biz.authorized(person));
+  assert.equal(person.business.request,'stop');
+  assert.equal(calls.length,before);
+  assert.equal(outgoing.length,2);
+  await noFollowUps();
 });
 
 test('Скрытый номер в Cloud API — ответ адресуется через recipient без раскрытия телефона',async()=>{

@@ -150,8 +150,10 @@ async function businessSend(person,text,files=[],manual=false,prompt=false) {
     }
     const b=latest.business;
     if (b.connection!==person.business?.connection || bot.id!==state.business?.botId || bot.status!=='on') throw new DbError('Подключение рабочего аккаунта изменилось.');
+    if (prompt && (b.policy!==state.business.policy || person.business.policy!==state.business.policy)) throw new DbError('Условия обработки данных изменились.');
     const sent=await call(method,{...params,chat_id:b.peer,business_connection_id:b.connection});
-    if (sent?.message_id) ids.push(sent.message_id);
+    if (!Number.isSafeInteger(sent?.message_id) || sent.message_id<=0) throw new DbError('Telegram не подтвердил отправку сообщения.');
+    ids.push(sent.message_id);
     bot.lastSent=Date.now();
     return sent;
   }

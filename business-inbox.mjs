@@ -7,7 +7,7 @@ import { hideDocuments } from './brain.mjs';
 import { clients, inbox, messages, questions, reminders, save, state } from './store.mjs';
 import { discardParts, inOrder, interruptReminder, silence, takeOver } from './core.mjs';
 
-const pending = new Map();
+const pending = new Map(), prompting = new Map();
 const remember = (id,part) => {
   if (!pending.has(id) && pending.size>=300) pending.delete(pending.keys().next().value);
   const parts=[...(pending.get(id)?.parts || []),part].slice(-6);
@@ -16,8 +16,19 @@ const remember = (id,part) => {
   setTimeout(()=>{ if (pending.get(id)===item) pending.delete(id); },900000).unref();
 };
 export const forgetWaiting = wa => {
-  for (const key of pending.keys()) if (wa===undefined || isWhatsApp(key)===wa) pending.delete(key);
+  for (const map of [pending,prompting]) {
+    for (const key of map.keys()) if (wa===undefined || isWhatsApp(key)===wa) map.delete(key);
+  }
 };
+export function forgetCandidate(id) { pending.delete(id); prompting.delete(id); }
+// В неактивном профиле не обрабатываем отклики. Явные просьбы об остановке
+// и перехвате всё равно должны отменять уже назначенные отправки.
+export function protectiveRequest(text) {
+  const action=choice(text,true);
+  return ['stop','human'].includes(action) ? action : reminderOptOut(text) ? 'optout' : '';
+}
+const eraseTask='Кандидат просит удалить персональные данные. Проверьте запрос и выполните процедуру удаления.';
+const handoffNotice=(response,erase)=>erase ? eraseTask : response==='stop' ? 'Согласие отозвано. Автоматические ответы отключены.' : 'Кандидат просит сотрудника. Диалог на паузе.';
 const exactTime = t => Number.isSafeInteger(t) && t>0 && t*1000<=Date.now()+60_000;
 const mediaOnly = p => p.kind ? [{kind:p.kind,id:p.id,mime:p.mime,name:p.name}] : [];
 const manualText = part => part.text || part.caption || 'Вложение';
@@ -42,7 +53,7 @@ export async function businessUpdate(update,io) {
   }
   const deleted=update.deleted_business_messages, edit=update.edited_business_message;
   const m=deleted || edit || update.business_message;
-  if (!m || !profile || m.business_connection_id!==profile.id || !connected(profile.id) || m.chat?.type!=='private' || m.sender_business_bot || m.is_from_offline) return;
+  if (!m || !profile?.confirmed || m.business_connection_id!==profile.id || m.chat?.type!=='private' || m.sender_business_bot || m.is_from_offline) return;
   const {account,id:connection,started,policy}=profile;
   const peer=m.chat.id, from=m.from?.id;
   if (peer===account || (wa ? !io.validPeer(peer,profile) : !Number.isSafeInteger(peer) || peer<=0)) return;
@@ -50,6 +61,20 @@ export async function businessUpdate(update,io) {
       m.date<started || !Number.isSafeInteger(m.message_id))) return;
 
   const id=wa ? waId(account,peer) : workId(account,peer);
+  const incoming=m.text || m.caption || '';
+  if (state.mode!=='hiring' || update.safetyOnly) {
+    if (from!==peer || (!wa && profile.botId!==io.botId)) return;
+    const action=protectiveRequest(incoming);
+    if (!action) return;
+    const erase=erasureRequested(incoming);
+    const person=await clients.protectHiring({id,connection,account,peer,seq,messageId:m.message_id,date:m.date,edit:!!edit,action,erase});
+    if (person) {
+      forgetCandidate(id);
+      if (action!=='optout') await io.notify(person,handoffNotice(action,erase));
+    }
+    return;
+  }
+  if (!connected(profile.id)) return;
   let found=await clients.get(id);
   const old=found?.business || {};
   if (wa ? old.lastUpdate===seq && old.connection===connection : old.lastUpdate>=seq && Date.now()-old.updated<7*86_400_000) return;
@@ -57,11 +82,11 @@ export async function businessUpdate(update,io) {
   if (old.connection && old.connection!==connection) {
     meta.consent=0;
     meta.prompted=0;
+    meta.promptId=null;
     meta.request='';
     meta.lastIn=0;
-    pending.delete(id);
+    forgetCandidate(id);
   }
-  const incoming=m.text || m.caption || '';
   const response=from===peer ? choice(incoming,authorized(found) && old.connection===connection) : '';
   if (!edit && !deleted && from===peer) {
     if (!wa && old.lastMessage>=m.message_id && old.connection===connection) return;
@@ -74,7 +99,7 @@ export async function businessUpdate(update,io) {
   if (edit && !found) return;
   if (response==='stop' || response==='human') {
     const person=found || await clients.ensure(id);
-    pending.delete(id);
+    forgetCandidate(id);
     if (edit) discardParts(id,[m.message_id]);
     await takeOver(id);
     meta.request=response;
@@ -88,10 +113,9 @@ export async function businessUpdate(update,io) {
       await messages.redact(id,[m.message_id]);
     }
     await io.remove(id,null,null,response==='human' ? person : null);
-    const task='Кандидат просит удалить персональные данные. Проверьте запрос и выполните процедуру удаления.';
-    if (erase && !(await questions.open(id)).some(q=>q.text===task)) await questions.add(id,task);
+    if (erase && !(await questions.open(id)).some(q=>q.text===eraseTask)) await questions.add(id,eraseTask);
     await clients.update(id,{business:meta,last_at:new Date()});
-    await io.notify(person,erase ? task : response==='stop' ? 'Согласие отозвано. Автоматические ответы отключены.' : 'Кандидат просит сотрудника. Диалог на паузе.');
+    await io.notify(person,handoffNotice(response,erase));
     return;
   }
   const optOut=from===peer && reminderOptOut(incoming);
@@ -126,7 +150,7 @@ export async function businessUpdate(update,io) {
   // когда в этом же чате уже готовится ответ. Эхо Bot API отсеяно выше.
   if (from===account) {
     if (wa && !found) return; // чужие исходящие с телефона не создают карточек
-    pending.delete(id);
+    forgetCandidate(id);
     meta.request='';
     if (!found) await clients.ensure(id);
     await takeOver(id);
@@ -147,28 +171,45 @@ export async function businessUpdate(update,io) {
   if (allowed) await reminders.endCycle(id,true);
   const lang=meta.language;
   if (!allowed) {
-    if (response!=='allow' || !m.text || !meta.prompted || old.policy!==policy ||
-        (wa && m.date<Math.floor(Math.max(meta.prompted,meta.revoked||0)/1000))) {
-      const sendNotice=!person.paused && state.automation &&
-        (!meta.prompted || old.policy!==policy || Date.now()-meta.prompted>3_600_000);
-      if (sendNotice) Object.assign(meta,{prompted:Date.now(),consent:0,policy});
+    // Не считать фразу согласием до подтверждения отправки условий провайдером.
+    // WhatsApp не гарантирует порядок получения событий в пределах одной секунды.
+    const shown=meta.prompted && Number.isSafeInteger(meta.promptId) && old.policy===policy;
+    // Отклик и «Согласен» из одного webhook получены до отправки условий,
+    // даже если вторую реплику очередь обрабатывает уже после отправки.
+    if (response!=='allow' || !m.text || !shown || m.date<Math.floor(meta.prompted/1000) ||
+        (wa && (update.receivedAt<=meta.prompted || (meta.revoked && m.date<=Math.floor(meta.revoked/1000))))) {
+      const sendNotice=!person.paused && state.automation && !prompting.has(id) &&
+        (!shown || Date.now()-meta.prompted>3_600_000);
+      if (sendNotice) Object.assign(meta,{prompted:0,promptId:null,consent:0,policy});
       const updated=await clients.update(id,{business:meta});
       if (!person.paused && state.automation && !routeProblem(updated,{prompt:true})) {
-        if (!optOut) remember(id,p);
+        if (!optOut && response!=='allow') remember(id,p);
         if (sendNotice) {
-          const prompt=consentPrompt(lang,policy);
+          const prompt=consentPrompt(lang,policy), token=Symbol();
+          prompting.set(id,token);
           // Внешний запрос вне очереди входящих. Плохая связь в одном чате
           // не задерживает перехват на телефоне в другом.
           return {send:async()=>{
-            try { await io.notice(updated,prompt); } catch (err) {
+            try {
+              let sent;
+              try { sent=await io.notice(updated,prompt); }
+              catch (err) { io.failure?.(err); }
               await inOrder(io.order,async()=>{
-                const current=(await clients.get(id))?.business;
-                if (current?.prompted===meta.prompted && !current.consent) {
-                  await clients.update(id,{business:{...current,prompted:0}});
+                if (prompting.get(id)!==token || !connected(connection)) return;
+                const latest=await clients.get(id), current=latest?.business;
+                if (current?.connection!==connection || current.policy!==policy || latest.handoff!==updated.handoff ||
+                    latest.paused || current.consent || current.revoked) return;
+                const promptId=sent?.businessIds?.at(-1);
+                if (Number.isSafeInteger(promptId) && !io.failedNotice?.(updated,promptId)) {
+                  await clients.update(id,{business:{...current,prompted:Date.now(),promptId}});
+                } else {
+                  pending.delete(id);
+                  await takeOver(id);
+                  await clients.update(id,{business:{...current,prompted:0,promptId:null,request:'human'}});
+                  await io.notify(latest,'Отправку условий подтвердить не удалось. Проверьте диалог вручную.');
                 }
               });
-              throw err;
-            }
+            } finally { if (prompting.get(id)===token) prompting.delete(id); }
           }};
         }
       }

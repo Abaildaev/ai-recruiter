@@ -51,6 +51,7 @@ CREATE INDEX IF NOT EXISTS leads_client ON seller.leads(client);
 ALTER TABLE seller.leads ADD COLUMN IF NOT EXISTS amount double precision, ADD COLUMN IF NOT EXISTS won_at timestamptz;
 ALTER TABLE seller.leads ADD COLUMN IF NOT EXISTS verdict text, ADD COLUMN IF NOT EXISTS answers jsonb;
 ALTER TABLE seller.clients ADD COLUMN IF NOT EXISTS profile jsonb NOT NULL DEFAULT '[]', ADD COLUMN IF NOT EXISTS real_name text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT '';
+ALTER TABLE seller.clients ADD COLUMN IF NOT EXISTS no_form boolean NOT NULL DEFAULT false;
 ALTER TABLE seller.messages ADD COLUMN IF NOT EXISTS author text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS files jsonb NOT NULL DEFAULT '[]';
 CREATE TABLE IF NOT EXISTS seller.stages(id text PRIMARY KEY, name text NOT NULL, kind text NOT NULL, place integer NOT NULL);
 CREATE TABLE IF NOT EXISTS seller.lead_events(${ID}, lead bigint NOT NULL REFERENCES seller.leads(id) ON DELETE CASCADE, stage text NOT NULL, author text NOT NULL DEFAULT '', ${AT});
@@ -758,7 +759,44 @@ export const feed = {
 
 const waitingForStaff = () => `(coalesce(c.business->>'request','')='human' AND c.paused OR
        EXISTS (SELECT 1 FROM ${scoped('questions','w')} WHERE w.client=c.id AND w.open))`;
+
+// Остановка обработки и снятие отложенных действий проходят одним запросом.
+// События рабочего номера относятся к найму даже при активном продавце.
+const cancelHiringTasks = `closed AS (
+    DELETE FROM seller.callbacks WHERE mode='hiring' AND client IN (SELECT id FROM protected)
+  ), cancelled AS (
+    UPDATE seller.reminders SET status='cancelled' WHERE mode='hiring' AND status='waiting'
+      AND client IN (SELECT id FROM protected)
+  )`;
+
 export const clients = {
+  async protectHiring({id,connection,account,peer,seq,messageId,date,edit,action,erase}) {
+    if (!['stop','human','optout'].includes(action)) return null;
+    const now=Date.now(), silent=action==='optout', wa=id.startsWith('wa-');
+    const patch={lastUpdate:seq,updated:now};
+    if (!edit) patch.lastMessage=messageId;
+    if (action==='stop') Object.assign(patch,{consent:0,revoked:now,request:'stop'});
+    const task='Кандидат просит удалить персональные данные. Проверьте запрос и выполните процедуру удаления.';
+    return (await one(`WITH protected AS (
+        UPDATE seller.clients SET
+          paused=paused OR NOT $4, handoff=handoff+1,
+          silent=silent OR $4, hushed=hushed AND NOT $4,
+          business=business || $3::jsonb ||
+            CASE WHEN $5 AND business->>'request' IS DISTINCT FROM 'stop' THEN '{"request":"human"}'::jsonb ELSE '{}'::jsonb END ||
+            CASE WHEN $6::bigint IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('lastIn',greatest($6,(business->>'lastIn')::bigint)) END,
+          last_at=now()
+        WHERE mode='hiring' AND id=$1 AND business @> $2::jsonb
+          AND (business->>'lastUpdate' IS NULL OR
+            CASE WHEN $7 THEN (business->>'lastUpdate')::bigint<>$8
+              ELSE (business->>'lastUpdate')::bigint<$8 OR (business->>'updated')::bigint<$9 END)
+        RETURNING *
+      ), ${cancelHiringTasks}, requested AS (
+        INSERT INTO seller.questions (mode,client,text)
+        SELECT 'hiring',p.id,$10 FROM protected p WHERE $11 AND NOT EXISTS
+          (SELECT 1 FROM seller.questions WHERE mode='hiring' AND client=p.id AND open AND text=$10)
+      ) SELECT * FROM protected`,
+    [id,{connection,account,peer},patch,silent,action==='human',edit?null:Math.min(now,date*1000),wa,seq,now-7*86400000,task,!!erase])) || null;
+  },
   byRef: (ref) => one(`SELECT * FROM ${scoped('clients')} WHERE ref=$1 AND id NOT SIMILAR TO '(demo|test)-%'`,[String(ref).toUpperCase()]),
   waiting: () => q(`SELECT c.ref,c.handoff FROM ${scoped('clients','c')}
     WHERE c.id NOT SIMILAR TO '(demo|test)-%' AND ${waitingForStaff()}
@@ -769,8 +807,8 @@ export const clients = {
     (SELECT l.id FROM ${scoped('leads','l')} WHERE l.client=c.id ORDER BY l.id DESC LIMIT 1) AS lead
     FROM ${scoped('clients','c')} WHERE c.id NOT SIMILAR TO '(demo|test)-%'
     ORDER BY waiting DESC,c.last_at DESC,c.ref LIMIT 100`),
-  handled: id => q(`UPDATE seller.clients SET business=business-'request'
-    WHERE id=$1 AND mode=${modeSql()} AND business->>'request'='human'`,[id]),
+  handled: (id,handoff) => q(`UPDATE seller.clients SET business=business-'request'
+    WHERE id=$1 AND mode=${modeSql()} AND handoff=$2 AND business->>'request'='human'`,[id,handoff]),
   handoff: (id,paused) => one(`WITH closed AS (DELETE FROM seller.callbacks WHERE mode=${modeSql()} AND client=$1 AND $2)
     UPDATE seller.clients SET paused=$2,handoff=handoff+1,
       business=CASE WHEN $2 OR business->>'request' IS DISTINCT FROM 'human' THEN business ELSE business-'request' END
@@ -845,14 +883,39 @@ export const messages = {
   cancelPending: (id) => q(`UPDATE seller.messages SET cancelled=true WHERE mode=${modeSql()} AND client=$1
     AND id = (SELECT max(id) FROM ${scoped('messages')} WHERE client=$1)
     AND (role='user' OR (failed AND NOT owner))`,[id]),
-  waFailed: (client,mid) => q(`UPDATE seller.messages SET failed=true
-    WHERE mode='hiring' AND client=$1 AND role='assistant' AND business_ids @> $2::jsonb`,[client,[mid]]),
+  // Поздний статус относится к конкретной отправке. Если диалог уже продолжен,
+  // помечаем ошибку в истории, не прерывая новый разговор.
+  async waFailed(client,mid,connection,localId=null,handoff=null) {
+    const invalidPrompt={consent:0,prompted:0,promptId:null};
+    return (await one(`WITH failed AS (
+        UPDATE seller.messages SET failed=true
+        WHERE mode='hiring' AND client=$1 AND role='assistant' AND NOT cancelled
+          AND (($6::bigint IS NULL AND NOT failed AND business_ids @> $2::jsonb)
+            OR (id=$6 AND failed AND business_ids='[]'::jsonb))
+        RETURNING id,reminder_id
+      ), undelivered AS (
+        UPDATE seller.reminders SET status='failed',done_at=now()
+        WHERE mode='hiring' AND client=$1 AND status IN ('sending','sent')
+          AND id IN (SELECT reminder_id FROM failed)
+      ), protected AS (
+        UPDATE seller.clients SET paused=true,handoff=handoff+1,
+          business=business ||
+            CASE WHEN business->>'request'='stop' THEN '{}'::jsonb ELSE '{"request":"human"}'::jsonb END ||
+            CASE WHEN business->>'promptId'=$4 THEN $5::jsonb ELSE '{}'::jsonb END
+        WHERE mode='hiring' AND id=$1 AND business->>'connection'=$3
+          AND ($7::bigint IS NULL OR handoff=$7)
+          AND (business->>'promptId'=$4 OR (business->>'request' IS DISTINCT FROM 'stop' AND EXISTS (
+            SELECT 1 FROM failed WHERE id=(SELECT max(id) FROM seller.messages WHERE mode='hiring' AND client=$1))))
+        RETURNING *
+      ), ${cancelHiringTasks} SELECT * FROM protected`,
+      [client,[mid],connection,mid==null?null:String(mid),invalidPrompt,localId,handoff])) || null;
+  },
   redact: (id, ids) => q(`UPDATE seller.messages m SET content=CASE WHEN client LIKE 'wa-%' THEN 'Сообщение удалено в WhatsApp' ELSE 'Сообщение удалено в Telegram' END,files='[]',redacted=true
     WHERE mode=${modeSql()} AND client=$1 AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(m.business_ids) AS x
     WHERE x IN (SELECT jsonb_array_elements_text($2::jsonb))) RETURNING id`,[id,ids]),
   recent: async (id, n) => (await q(`SELECT * FROM ${scoped('messages')} WHERE client = $1 ORDER BY id DESC LIMIT $2`, [String(id), n])).reverse(),
   review: (id,before) => q(`SELECT id,role,owner,failed,at,content FROM ${scoped('messages')}
-    WHERE client=$1 AND NOT redacted AND NOT cancelled AND ($2::bigint IS NULL OR id<$2)
+    WHERE client=$1 AND NOT redacted AND (role='user' OR NOT cancelled) AND ($2::bigint IS NULL OR id<$2)
     ORDER BY id DESC LIMIT 31`,[id,before]),
   get: (id) => one(`SELECT * FROM ${scoped('messages')} WHERE id = $1`, [id]),
   update: (id, row) => change('messages', id, row),

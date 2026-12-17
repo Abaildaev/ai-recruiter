@@ -2,6 +2,7 @@
 import { countModelCall, feed, M, rules, saveSoon, secrets, stages, state } from './store.mjs';
 import { ALL_KINDS } from './mode.mjs';
 import { chatLanguage,language,holdUA,conversationGuide, continueChat, holdMessage, holdReason, preferences, replyIssue, unsafeOffer } from './dialogue.mjs';
+import { applicantEvidence, formChoice, refusedForm } from './applicant.mjs';
 import { followPurpose } from './followups.mjs';
 import { after } from './web/words.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -394,6 +395,7 @@ const listRules = (all, withIds) => Object.entries({ ...ALL_KINDS, ...M().kinds 
 
 // Указания, когда напоминать, — не сведения для клиента: держим их отдельно от фактов.
 const facts = () => rules.all().filter((r) => r.kind !== 'follow');
+const offerTerms=()=>facts().filter(r=>r.kind!=='ask').map(r=>r.text).join('\n');
 const wishes = () => rules.all().filter((r) => r.kind === 'follow').map((r) => `- ${r.text}`).join('\n');
 const FOLLOW = (example) => `- follow_up: с чем вернуться к человеку, если он замолчит: {"about": "${example}", "at": null}. Когда и сколько раз напоминать, решает программа. at заполняй, только если человек сам назвал, когда ему удобно: «в рейсе до пятницы», «после праздников», — {"at": "ГГГГ-ММ-ДД ЧЧ:ММ"}, днём. Верни null, если он отказался, уже решил вопрос в другом месте, попрощался насовсем или разговор закончен и возвращаться не с чем.${wishes() ? `
   Пожелания владельца о напоминаниях, человеку о них не говори:
@@ -595,7 +597,7 @@ ${conversationGuide}
 - Кандидат просит сотрудника — передай просьбу в ask_owner. Уточняй время звонка только при его желании созвониться. Телефон компании давай лишь из проверенных сведений.
 
 АНКЕТА И ЗАПИСЬ
-- profile: ответы кандидата по пунктам анкеты, новые или изменившиеся: [{"id": 5, "answer": "коротко, его словами"}]. Записывай только то, что человек сказал сам: пункт, о котором он не говорил, пропусти. Пиши по-русски, город — в начальной форме: «Варшава». Права другой страны пиши прямо в пункт категории: «D, права польские».
+- profile: ответы кандидата по пунктам анкеты, новые или изменившиеся: [{"id": 5, "answer": "коротко, его словами"}]. Записывай только то, что человек сказал сам: пункт, о котором он не говорил, пропусти. Цитируй коротко на языке кандидата, сохраняй числа и отрицания. Имя бери только из его представления. Слова менеджера, условия вакансии и вопросы кандидата не подтверждают его ответы. Если факт неясен, уточни его у человека.
 - Требования сверяй только с той вакансией, о которой идёт речь. Пункт, который к ней не относится и о котором человек ничего не сказал, запиши как «не относится» и не спрашивай. То, что он уже сказал (категория, стаж), оставь его словами. Человек выбрал или сменил вакансию — перепиши в profile и прежние ответы: саму вакансию и то, что теперь не относится. Расспрашивает только об одной вакансии — запиши её и не спрашивай, какая интересна. Сам стал расспрашивать о другой — сразу перепиши, даже если не сказал «выбираю». Непонятно, какую хочет, — спроси до передачи анкеты.
 - Пишут коротко и с опечатками: «не» значит «нет», «б» — категория B, «дэ» — категория D, число в ответ на вопрос о стаже — годы, короткое слово в ответ на вопрос о городе — город: «львів», «прага». Понял по смыслу — записывай без «похоже» и не переспрашивай.
 - Вместо ответа человек задал вопрос — пункт пропусти и вернись к нему позже.
@@ -629,14 +631,6 @@ ${FOLLOW('что ему было важно и какой факт из данн
 check и hook кандидат не видит, пиши коротко. ask_owner — вопрос менеджеру одним предложением или null: обещаешь уточнить у менеджера — обязательно заполни.`;
 
 // Что уже известно, считает программа, а не модель: так вопросы не теряются и не повторяются.
-// Отказ снимается, как только человек сам предложил продолжить. «Не хочу ошибиться в анкете» — не отказ.
-const TALK = '(?:заполн|проход|отвеч|общ|говор|перепис|разговар)', NO_FORM = new RegExp(`не (?:буду|хочу|стану)[^,.;!?\\n]*(?:${TALK}|с (?:ро)?ботом)|${TALK}[^,.;!?\\n]* не (?:буду|хочу|стану)|с (?:ро)?ботом[^,.;!?\\n]* не (?:буду|хочу|стану)|анкет[уыа]?(?![а-яё]) не (?:буду|хочу|стану)|не (?:буду|хочу|стану) (?:(?:никак|ваш|эт)[а-яё]* )?анкет|не (?:буду|хочу|стану)[^,.;!?\\n]*(?:ро)?ботом`, 'i');
-const refusedForm = (history) => {
-  const texts = history.filter((m) => m.role === 'user').map((m) => m.content), at = texts.findLastIndex((t) =>
-    /(?:без (?:заповнення |заполнения )?анкет|не (?:заповнюйте|надсилайте|передавайте) (?:мою )?анкет|анкету не (?:заповнюватиму|хочу)|не (?:передавай|отправляй|заводи|создавай|заполняй)(?:те)? (?:мою )?анкет|(?:опрос|анкету)[^.!?]{0,22}не (?:буду|хочу|стану))/iu.test(t) ||
-    t.split(/[,.;!?…\n]/).some((x) => NO_FORM.test(x) && /анкет|(?<![а-яё])(?:ро)?бот/i.test(x)));
-  return at >= 0 && !texts.slice(at + 1).some((t) => /(?<!не )(?<![а-яё])(?:заповнімо|заповнимо|заповню|заполню|заполним|спрашивай|задавай|передумал[аи]?,? (?:заполн|давай)|давай(?:те)? (?:анкет|заполн|попроб|вопрос|дальше))/i.test(t));
-};
 // Общий водительский стаж не подменяет подтверждённый пассажирский опыт.
 function passengerExperience(known,history) {
   const field=known.find(p=>STAGE.test(p.label) && /пассажир|пасажир|автобус/iu.test(rules.get(p.id)?.text));
@@ -650,7 +644,7 @@ function aboutForm(client, lead, past, history) {
     known.length && `Уже ответил:\n${known.map((p) => `#${p.id} ${rules.get(p.id).text} → ${p.answer}`).join('\n')}`,
     passengerExperience(known,history),
     ...(lead ? ['Анкета уже передана менеджеру. Новую не начинай, отвечай на вопросы. Если человек исправляет свой ответ, запиши это в profile.'] : [
-      refusedForm(history) ? 'От анкеты отказался. Не проси телефон взамен. Ответь по существу и уважай его решение.' : left.length ? `Осталось узнать: ${left.map((r) => `#${r.id} ${label(r.text)}`).join('; ')}.` : 'Все пункты анкеты известны.',
+      refusedForm(history,client) ? 'От анкеты отказался. Не проси телефон взамен. Ответь по существу и уважай его решение.' : left.length ? `Осталось узнать: ${left.map((r) => `#${r.id} ${label(r.text)}`).join('; ')}.` : 'Все пункты анкеты известны.',
       `Имя: ${client.real_name || 'ещё не спрошено'}. Телефон: ${client.no_phone ? 'выбрал переписку, не предлагай звонок и не проси номер' : client.phones.length ? 'получен. Если по разговору это номер другого человека, спроси собственный один раз. Телеграм не спрашивай: вы уже в нём' : 'ещё не получен'}.`,
       rules.all().filter((r) => r.kind === 'vacancy').length > 1 && !asks().some((r) => ABOUT_VACANCY.test(label(r.text))) && 'Вакансий несколько. Сначала пойми, какая подходит человеку, и назови её первой в note.',
     ]),
@@ -820,8 +814,12 @@ export async function askRecruiter(context, access) {
   const { client, history, openQuestions, lead, past, planned } = context;
   const uk=chatLanguage(history,client)==='uk';
   if (unsafeOffer(rules.all())) return {reply:uk?holdUA:holdMessage,ask:holdReason,complete:false,followUp:null,remind:null};
-  const preference=preferences(lastText(history)), noForm=refusedForm(history);
+  const preference=preferences(lastText(history)), noForm=refusedForm(history,client);
   const breakTime=preference.later || preference.thinking || preference.declines || preference.noContact;
+  const canCollect=!noForm && !breakTime;
+  const resuming=formChoice(lastText(history))==='resume';
+  const latest=applicantEvidence(history.slice(Math.max(0,history.findLastIndex(m=>m.role==='assistant'))));
+  const evidence=resuming ? applicantEvidence(history) : latest;
   const returning=Boolean(client.business || history.some(m=>m.role==='assistant'));
   const chat = conversation(context), known = knownFor(history), data = facts().map((r) => r.text).join('\n');
   const before = history.filter((m) => m.role === 'assistant').map((m) => m.content).join('\n');
@@ -834,20 +832,31 @@ export async function askRecruiter(context, access) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const raw = await callJson([...chat, ...fix, ANSWER.recruiter], 2000, false, access);
     // Записанные ответы не теряем, даже если сам текст придётся переписать.
-    profile = merge(profile, (Array.isArray(raw.profile) ? raw.profile : []).filter((f) => !unasked(f)), before.split(/(?<=[.!?…])\s+|\n/).filter((x) => x.trim().endsWith('?')));
+    const proposed=Array.isArray(raw.profile) ? raw.profile : [];
+    const checked=canCollect ? proposed.filter(f=>{
+      const rule=rules.get(f?.id);
+      if (rule?.kind!=='ask' || unasked(f)) return false;
+      if (/^не относится$/iu.test(str(f.answer))) return true; // Дополнительно проверяет foreign в merge.
+      const source=client.profile.some(p=>p.id===rule.id) ? latest : evidence;
+      return source.confirms(f.answer,label(rule.text));
+    }) : [];
+    if (canCollect) profile = merge(profile, checked, before.split(/(?<=[.!?…])\s+|\n/).filter((x) => x.trim().endsWith('?')));
     // Бот только предложил другую вакансию и ждёт ответа: за человека не решаем.
     const role = profile.findIndex((p) => ABOUT_VACANCY.test(p.label)), wanted = client.profile.find((p) => ABOUT_VACANCY.test(p.label) && rules.get(p.id))?.answer;
     if (role >= 0 && wanted && wanted !== profile[role].answer && /рассмотр|интерес|подойд|подход|вариант|хотите|готовы/i.test(lastQuestion(str(raw.reply))) && !vacancyWords(profile[role].answer).some((w) => lastText(history).toLowerCase().includes(w))) profile[role] = { ...profile[role], answer: wanted };
-    name = str(raw.name, 100) || name;
+    const proposedName=str(raw.name,100);
+    if (canCollect && proposedName && (client.real_name ? latest : evidence).named(proposedName)) name=proposedName;
     const left = asks().filter((r) => !profile.some((p) => p.id === r.id));
     // «Номер потом дам, когда ответите»: остальное уже известно, и анкета не должна ждать. Пришлёт номер — менеджер увидит его в той же анкете.
-    noPhone ||= preference.writing || (raw.no_phone === true && !preference.wantsCall) || (!left.length && !client.phones.length && lastText(history).split(/(?<=[.!?…\n])/).some((x) => NO_NUMBER.test(x) && !/\?\s*$|номер[а-яё]* (?:телефона )?(?:менеджера|ваш)|ваш[а-яё]* (?:номер|телефон)|по телефону/i.test(x)));
-    const filled = !left.length && Boolean(name) && Boolean(client.phones.length || noPhone);
+    noPhone ||= preference.writing || (canCollect && !preference.wantsCall && !left.length && !client.phones.length && lastText(history).split(/(?<=[.!?…\n])/).some((x) => NO_NUMBER.test(x) && !/\?\s*$|номер[а-яё]* (?:телефона )?(?:менеджера|ваш)|ваш[а-яё]* (?:номер|телефон)|по телефону/i.test(x)));
+    // Явная просьба заполнить анкету разрешает передать её в текущем чате.
+    // Не меняем навсегда предпочтение о звонках по одному флагу от модели.
+    const filled = !left.length && Boolean(name) && Boolean(client.phones.length || noPhone || resuming);
     // Анкета уже у менеджера: любое исправление доходит до него, даже если владелец с тех пор добавил новый пункт. Прежние ответы — ещё не новая анкета.
     const complete = !noForm && !breakTime && (lead ? Boolean(name) : filled && (!past || raw.again === true));
     const answer = {
       reply: str(raw.reply), ask: str(raw.ask_owner, 500).replace(/\s*\([^)]*(?:передан|спрашивал|жд[уёе])[^)]*\)/gi, '') || firstAsk, profile, name, complete, noPhone,
-      note: str(raw.note, 600), ...later(raw),
+      note: canCollect && checked.length===proposed.length && (!proposedName || name===proposedName) ? str(raw.note,600) : '', ...later(raw),
     };
     if (noForm) {
       // Обсуждать условия можно и после отказа от анкеты.
@@ -873,7 +882,10 @@ export async function askRecruiter(context, access) {
         answer.note='';
       }
     }
-    const issue=replyIssue(answer.reply,{returning,writing:noPhone||noForm,noForm,breakTime,departure:preference.departure,terms:data});
+    const emptyAnswer=!breakTime && lastText(history).includes('?') &&
+      /^(?:(?:хорошо|понял[аи]?|спасибо|принял[аи]?|добре|дякую|зрозуміло|зрозумів|зрозуміла)[.,!\s]*)+$/iu.test(answer.reply);
+    const issue=replyIssue(answer.reply,{returning,writing:noPhone||noForm,noForm,breakTime,departure:preference.departure,terms:offerTerms()})
+      || (emptyAnswer && 'Кандидат задал вопрос. Ответь по существу из условий вакансии или передай вопрос менеджеру в ask_owner.');
     const bad = strangeNumbers(quoted(answer.reply).replace(/(?<![\d.,])\d{2,3}[.,]?\d{2,3}(?![\d.,]*\d)/g, (n, at) => (heard.has(n) && toNumber(n) % 100 && !PRICED.test(quoted(answer.reply).slice(at + n.length)) ? ' ' : n)), known, null);
     const chosen = profile.find((p) => ABOUT_VACANCY.test(p.label))?.answer || '';
     const early = !complete && !lead && (SENT.test(answer.reply) || ((!answer.ask || !(client.phones.length || noPhone)) && SENT_ALL.test(answer.reply)));
@@ -883,7 +895,7 @@ export async function askRecruiter(context, access) {
     const waiting = waits(openQuestions, answer.reply, history), [pledge = ''] = pledges(answer.reply, history);
     const vague = !attempt && !answer.ask && !waiting && Boolean(pledge), ghost = ghostly(client, answer.reply), made = invented(answer.reply, history, [], chosen), wrongLanguage=language(answer.reply,'')===(uk?'ru':'uk');
     // Сам ответ был хорош, не хватало только вопроса менеджеру: текст оставляем прежний, из второй попытки берём один вопрос.
-    if (kept) return { ...kept, profile, name, complete:complete && !breakTime, noPhone, ask: answer.ask || ownWords(openQuestions, kept.reply, history) };
+    if (kept) return { ...kept, profile, name, complete:complete && !breakTime, noPhone, ask: (!issue && answer.ask) || ownWords(openQuestions, kept.reply, history) };
     const fine = answer.reply && !issue && !bad.length && !early && !push.length && !half && !ghost && !made.length && !wrongLanguage;
     if (fine && vague) kept = answer;
     if (fine && !vague) {
@@ -998,7 +1010,7 @@ ${wishes()}` : ''}` : ''}`;
     const reply = str(raw.reply, 1000), bad = strangeNumbers(reply, known, null), push = hiring() ? pushy(reply, data) : [], again = before.has(flat(reply)), made = hiring() && reminder.kind !== 'owner' ? invented(reply, context.history, [step?.about || '', wishes(), reminder.kind === 'asked' ? reminder.about : '']) : [];
     const false_ = context.openQuestions?.length && !/ответа[^.!?]{0,15} нет|не ответил|жд[уёе]/i.test(reply) && /(?<![а-яё])(?:уточнил|спросил|узнал)[а-яё]* (?:это )?у (?:менеджера|него)/i.test(reply);
     const expected=chatLanguage(context.history,context.client);
-    const issue=hiring() && (language(reply,expected)!==expected ? langPrompt(context.history,context.client) : replyIssue(reply,{returning:true,writing:context.client.no_phone,noForm:refusedForm(context.history),terms:data}));
+    const issue=hiring() && (language(reply,expected)!==expected ? langPrompt(context.history,context.client) : replyIssue(reply,{returning:true,writing:context.client.no_phone,noForm:refusedForm(context.history,context.client),terms:offerTerms()}));
     if (issue) {
       if (attempt) return {decision:'skip',why:issue};
       fix=[{role:'system',content:issue}];

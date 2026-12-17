@@ -116,6 +116,34 @@ test('При отказе от анкеты можно узнать услови
   assert.equal((await leads.of(id)).length,1);
 });
 
+test('Придуманная моделью анкета и отказ от звонков не записываются, вопрос получает содержательный ответ',async()=>{
+  draft=n=>({reply:n===1?'Хорошо, спасибо.':'За полный месяц предлагают 2600–3000 евро брутто.',
+    profile:[{id:category.id,answer:'D'}],name:'Иван',note:'У Ивана категория D',no_phone:true});
+  await core.clientMessage('81011','Какая зарплата?');
+  assert.match(sent.at(-1),/2600–3000 евро брутто/);
+  const c=await clients.get('81011');
+  assert.deepEqual([c.profile,c.real_name,c.note,c.no_phone],[[],'','',false]);
+  assert.deepEqual(await leads.of(c.id),[]);
+  for (const [id,text] of [['81012','Мне неинтересно'],['81013','Я за рулём']]) {
+    await core.clientMessage(id,text);
+    const person=await clients.get(id);
+    assert.deepEqual([person.profile,person.real_name,person.note,person.no_phone],[[],'','',false]);
+  }
+});
+
+test('После отказа поле в базе предотвращает повторный сбор анкеты даже без старой переписки',async()=>{
+  const id='81014';
+  draft=()=>({reply:'База в Познани. Как вас зовут?',name:'Иван',profile:[{id:category.id,answer:'D'}]});
+  await core.clientMessage(id,'Я Иван, категория D. Не хочу заповнювати анкету, яка зарплата?');
+  const client=await clients.get(id);
+  assert.equal(client.no_form,true);
+  const answer=await askRecruiter({...context('Я Иван, категория D. Только в чате.'),client});
+  assert.doesNotMatch(answer.reply,/как вас зовут/iu);
+  assert.equal(answer.complete,false);
+  assert.deepEqual(answer.profile,[]);
+  assert.deepEqual(await leads.of(id),[]);
+});
+
 test('Повторная попытка исправляет стиль и сохраняет уже названную категорию',async()=>{
   draft=n=>n===1 ? {reply:'Как вас зовут? Когда на смену?',profile:[{id:category.id,answer:'D'}]}
     : {reply:'Добрый день! У нас междугородний автобус.'};
