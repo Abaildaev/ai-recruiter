@@ -26,7 +26,8 @@ fi
 if (( ! download_only )); then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
-  apt-get install --no-remove --no-install-recommends -y ca-certificates curl gpg
+  # На минимальной Ubuntu пакет gpg без рекомендованных пакетов не устанавливает агент.
+  apt-get install --no-remove --no-install-recommends -y ca-certificates curl gpg gpg-agent
 fi
 
 # Временный источник APT. Ключ Google разрешён только для этого источника.

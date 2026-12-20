@@ -64,7 +64,9 @@ export function modelControls(state,redraw) {
       $('openStatus').textContent=s.openVerified?'Ключ проверен':'Ключ сохранён. Проверка при первом сообщении.';
       let choice;
       try { choice=JSON.parse(sessionStorage.getItem(context(s))); } catch {}
-      fill(model,effort,s,choice || s);
+      const newChat=!s.hasOpen && !s.hasDeepseek && !s.feed.length;
+      const initialChat=newChat?{model:s.models[0].id,effort:'auto'}:s;
+      fill(model,effort,s,choice || initialChat);
       const active=selected(s), hint=$('modelHint');
       const shortNames = { 'deepseek-flash':'DeepSeek', 'deepseek-v4.1-flash-1214-uncensored':'DS 4.1',
         'muse-glimmer-1.5-30b-uncensored':'Muse 1.5', 'kimi-k3.1-pro-uncensored':'Kimi 3.1', 'glm-5.3-flash-uncensored':'GLM 5.3' };
@@ -74,8 +76,10 @@ export function modelControls(state,redraw) {
       model.title=s.providers[active.provider]+' · '+active.label;
       effort.title='Рассуждения · '+s.efforts[effort.value];
       const info=active.vision ? 'Фото можно вставить из буфера' : 'Для фото выберите DeepSeek';
-      hint.textContent = keyPresent(s) ? info+' · Файлы до 8 МБ' : 'Для ответа нужен ключ '+s.providers[active.provider];
-      hint.classList.toggle('keyNeeded',!keyPresent(s));
+      if (keyPresent(s)) hint.textContent=info+' · Файлы до 8 МБ';
+      else if (!s.hasOpen && !s.hasDeepseek) hint.textContent='Подключите один из двух сервисов';
+      else hint.textContent='Для ответа нужен ключ '+s.providers[active.provider];
+      hint.classList.toggle('keyNeeded',!keyPresent(s) && (s.hasOpen || s.hasDeepseek));
     }
   };
 }

@@ -937,9 +937,11 @@ function drawStudio(s) {
   modelPanel.draw(s);
   drawComposer();
   const ready=keyPresent(s), m=selected(s);
-  $('memory').textContent = s.providers[m.provider]+(ready?' · '+(s.chatId==='main'?'Общий с Hermes и Telegram':'Личный чат'):' · Нужен ключ API');
+  const firstKey=!s.hasDeepseek && !s.hasOpen;
+  const confirmModel=!firstKey && !s.hasKey && !ready;
+  $('memory').textContent = firstKey ? 'OpenUncensored или DeepSeek' : s.providers[m.provider]+(ready?' · '+(s.chatId==='main'?'Общий с Hermes и Telegram':'Личный чат'):' · Нужен ключ API');
   $('memory').title = 'Вся переписка хранится в этом чате. В длинных беседах модель получает последние сообщения и подходящие фрагменты из истории.';
-  $('interview').textContent = ready ? 'Расспроси меня' : 'Подключить';
+  $('interview').textContent = ready ? 'Расспроси меня' : confirmModel ? 'Выбрать модель' : 'Подключить';
   const feed = s.feed, archived = conversations.active()?.archived;
   const pending=pendingLessons.get(s.chatId);
   const sending=pending && !feed.some(item=>item.inference?.turn===pending.id);
@@ -947,14 +949,24 @@ function drawStudio(s) {
   renderFeed(s, visible, () => {
     if (archived) return el('p','dim empty','В этом чате нет сообщений.');
     const hero = el('div','welcome');
-    hero.append(icon('teach'), el('h2','large',ready ? 'Чему научим '+(hiring()?'рекрутёра?':'продавца?') : 'Подключите модель'),
-      el('p','dim', ready ? (hiring() ? 'Расскажите о вакансии или приложите условия работы.' : 'Опишите товар или приложите прайс-лист.') + ' Я предложу, что добавить в базу знаний.' : 'Добавьте ключ '+s.providers[m.provider]+' в настройках, чтобы начать разговор.'));
     const actions = el('div','starterActions');
-    actions.append(button(ready ? 'Начать с вопросов' : 'Подключить '+s.providers[m.provider], () => $('interview').click(), 'small'),
-      button('База знаний', () => goKnow(), 'quiet'));
+    const heading=ready ? 'Чему научим '+(hiring()?'рекрутёра?':'продавца?') : confirmModel?'Выберите модель':'Подключите модель';
+    let description;
+    if (firstKey) {
+      description='Один ключ OpenUncensored открывает четыре модели. Можно также подключить DeepSeek напрямую.';
+      actions.append(button('OpenUncensored',()=>setupStep('stepOpen')),button('DeepSeek',()=>setupStep('stepKey')));
+    } else if (confirmModel) {
+      description='Ключ уже сохранён. Выберите модель в настройках бота или у поля сообщения.';
+      actions.append(button('Выбрать модель',()=>setupStep('stepModel')));
+    } else {
+      description=ready ? (hiring() ? 'Расскажите о вакансии или приложите условия работы.' : 'Опишите товар или приложите прайс-лист.') + ' Я предложу, что добавить в базу знаний.' : 'Добавьте ключ '+s.providers[m.provider]+' или выберите другую модель у поля сообщения.';
+      actions.append(button(ready ? 'Начать с вопросов' : 'Подключить '+s.providers[m.provider], () => $('interview').click()),
+        button('База знаний', () => goKnow(), 'quiet'));
+    }
+    hero.append(icon('teach'),el('h2','large',heading),el('p','dim',description));
     hero.append(actions);
     return hero;
-  }, [ready, m.id, archived].join('/'));
+  }, [ready, firstKey, confirmModel, m.id, archived].join('/'));
   block('outline', [s.rules, s.own, s.mode, s.shop], () => {
     const head = el('div', 'outlineHead'), list = el('div', 'chapters');
     const filled = s.own.filter(k => s.rules.some(r => r.kind === k)).length;
@@ -1614,7 +1626,10 @@ async function sendLesson(prompt) {
   const text = prompt || lesson.value.trim();
   if ((!text && !material?.image) || opening || lesson.readOnly || responding.has(S.chatId) || $('mediaStatus').dataset.busy === 'true') return;
   const choice=selected(S);
-  if (!keyPresent(S) && !mode) return setupStep(keyPanel(choice));
+  if (!keyPresent(S) && !mode) {
+    if (!S.hasKey && (S.hasOpen || S.hasDeepseek)) return setupStep('stepModel');
+    return setupStep(keyPanel(choice));
+  }
   if (material?.image && !choice.vision) return showError('Для фото выберите DeepSeek.');
   const now = mode, attached = material, { chatId, mode: scope, me } = S;
   if (now?.action === 'answer' && !S.feed.some(m => m.question === now.id && m.client?.startsWith('test-')) &&

@@ -35,7 +35,10 @@ try {
       if (target.pathname.endsWith('balance')) return Response.json({is_available:true,balance_infos:[]});
       if (!target.pathname.endsWith('/chat/completions')) throw new Error('Offline');
       await wait(950);
-      const content=JSON.stringify({reply:'Контрольный ответ',changes:[]});
+      const messages=JSON.parse(opts.body).messages;
+      const image=messages.some(m=>m.role==='user' && Array.isArray(m.content) &&
+        m.content.some(p=>p.type==='image_url' && p.image_url.url.startsWith('data:image/png;base64,')));
+      const content=JSON.stringify({reply:image?'Получен PNG':'Контрольный ответ',changes:[]});
       return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
     };
   `);
@@ -68,13 +71,21 @@ try {
     if (r.url().startsWith(base+'/') || /^(data|blob|about):/.test(r.url())) return r.continue();
     return r.abort();
   });
-  await page.goto(base+'/#setup');
+  await page.goto(base+'/#teach');
   const visible=selector=>page.waitForSelector(selector,{visible:true});
   await visible('#login');
   await page.type('#login',login);
   await page.type('#password',password);
   await page.click('#gateSend');
+  await visible('#feed .starterActions button');
+  assert.deepEqual(await page.$$eval('#feed .starterActions button',xs=>xs.map(x=>x.innerText)),['OpenUncensored','DeepSeek']);
+  await page.click('#feed .starterActions button:last-child');
+  await visible('#stepKey input');
+  assert.equal(await page.evaluate(()=>document.activeElement.closest('.step')?.id),'stepKey');
+  await page.click('#nav [data-tab=teach]');
+  await page.click('#feed .starterActions button:first-child');
   await visible('#stepOpen input');
+  assert.equal(await page.evaluate(()=>document.activeElement.closest('.step')?.id),'stepOpen');
   await page.type('#stepOpen input','ou-offline-fixture');
   await page.click('#stepOpen form button');
   const first='deepseek-v4.1-flash-1214-uncensored';
@@ -92,7 +103,34 @@ try {
   await visible('#lesson');
   assert.equal(await page.$eval('#lessonModel',x=>x.value),first);
   assert.equal(await page.$$eval('#lessonModel option',xs=>xs.length),5);
+  // В некоторых приложениях буфер содержит и снимок, и текст. Передаём браузеру оба.
+  const pastePhoto=()=>page.$eval('#lesson',async field=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=72;
+    canvas.height=40;
+    canvas.getContext('2d').fillText('123',6,24);
+    const file=new File([await new Promise(resolve=>canvas.toBlob(resolve))],'Буфер.png',{type:'image/png'});
+    const data=new DataTransfer();
+    data.setData('text/plain','Ненужная подпись из буфера');
+    data.items.add(file);
+    return !field.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,cancelable:true,bubbles:true}));
+  });
+  await page.type('#lesson','Прочитай снимок');
+  assert.ok(await pastePhoto());
+  await visible('#photoPreview');
+  assert.equal(await page.$eval('#lesson',x=>x.value),'Прочитай снимок');
+  await page.keyboard.press('Enter');
+  await visible('#feed .pendingPhoto');
+  await page.waitForFunction(()=>document.querySelector('#feed .lessonPhoto img')?.naturalWidth===72);
+  assert.ok(await page.$eval('#feed',x=>x.innerText.includes('Получен PNG') && !x.innerText.includes('Ненужная подпись')));
+  assert.equal(requested,1);
+  requested=0;
   await page.select('#lessonModel','kimi-k3.1-pro-uncensored');
+  assert.ok(await pastePhoto());
+  await visible('#mediaMessage');
+  assert.match(await page.$eval('#mediaMessage',x=>x.textContent),/Для фото выберите DeepSeek/);
+  assert.equal(await page.$eval('#photoPreview',x=>x.hidden),true);
+  await page.click('#cancelMedia');
   await page.select('#lessonEffort','high');
   await page.type('#lesson','Вопрос о графике');
   await page.keyboard.press('Enter');
@@ -103,7 +141,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('#answering').hidden);
   assert.equal(requested,1);
   assert.equal(await page.$eval('#lesson',x=>x.value),'Черновик');
-  assert.match(await page.$eval('#feed .modelCaption',x=>x.textContent),/Kimi.*высокий/);
+  assert.match(await page.$$eval('#feed .modelCaption',xs=>xs.at(-1).textContent),/Kimi.*высокий/);
   assert.equal(await page.$eval('#feed',x=>x.innerText.split('Вопрос о графике').length-1),1);
   // Чужой чат не должен получить наш черновик.
   await page.click('#newThread');
@@ -139,7 +177,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('#testWaiting').hidden);
   assert.equal(await page.$eval('#test',x=>x.innerText.split('Проверка кандидата').length-1),1);
   assert.deepEqual(errors,[]);
-  console.log('OK · вход, первый ключ, отмена, выбор модели, чаты, модель, рассуждения, задержка, повторный Enter, черновики, сбой сети, 8 размеров экрана и тест кандидата.');
+  console.log('OK · вход, первый ключ, отмена, выбор модели, вставка PNG, чаты, рассуждения, задержка, повторный Enter, черновики, сбой сети, 8 размеров экрана и тест кандидата.');
 } finally {
   if (browser) await browser.close();
   if (child) { child.kill('SIGTERM'); await closed; }
