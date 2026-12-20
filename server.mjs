@@ -165,9 +165,14 @@ const setup = {
     return result;
   },
 
-  async teach({ text, material }, me) {
+  async teach({ text = '', material, image }, me) {
     if (!secrets.deepseek) throw new ModelError('nokey');
     if (String(text).length > 20000) throw new UserError('Отправьте текст частями до 20 000 символов.');
+    if (image !== undefined) {
+      if (me.role !== 'owner') throw new UserError('Фото в обучении доступны только владельцу.');
+      lessonPhoto(image);
+      return core.reviewMaterial(String(text ?? '').trim(), 'web', image);
+    }
     const words = need(text, 'Напишите, что запомнить.', 20000);
     if (material === true) return core.reviewMaterial(words);
     await core.ownerMessage(words, 'web', me.role === 'tool');
@@ -323,14 +328,33 @@ function sendJson(res, status, data, headers = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...GUARD, ...headers });
   res.end(JSON.stringify(data));
 }
-async function readJson(req) {
+async function readJson(req, limit = 200000) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
-    if ((size += chunk.length) > 200000) throw new UserError('Слишком длинное сообщение.');
+    if ((size += chunk.length) > limit) throw new UserError('Слишком длинное сообщение.');
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') || {};
+}
+
+const PHOTO_LENGTH = Math.ceil(VOICE_BYTES / 3) * 4;
+function photoType(data) {
+  if (data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return 'image/png';
+  if (data.subarray(0, 3).toString('hex') === 'ffd8ff') return 'image/jpeg';
+  if (data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return '';
+}
+function lessonPhoto(url) {
+  const prefix = typeof url === 'string' && /^data:(image\/(?:png|jpeg|webp));base64,/.exec(url);
+  if (!prefix) throw new UserError('Прикрепите фото в формате PNG, JPEG или WebP.');
+  const encoded = url.slice(prefix[0].length);
+  if (encoded.length > PHOTO_LENGTH) throw new UserError('Размер фотографии превышает 8 МБ.');
+  const data = Buffer.from(encoded, 'base64');
+  if (!data.length || data.length > VOICE_BYTES || data.toString('base64') !== encoded || photoType(data) !== prefix[1]) {
+    throw new UserError('Не удалось прочитать фото. Проверьте формат и размер файла.');
+  }
+  return { data, type: prefix[1] };
 }
 
 const SHOWN = ['image/jpeg', 'image/png', 'image/webp', 'audio/ogg'];
@@ -378,6 +402,16 @@ async function route(req, res) {
   }
   const me = cli ? { id: 0, name: 'Hermes', role: 'tool' } : await auth.whoIs(token);
   if (!me) return sendJson(res, 401, { error: 'Войдите на сайт.', empty: !(await users.owners()) });
+  if (req.method === 'GET' && name === 'lesson-image') {
+    if (me.role !== 'owner') return sendJson(res, 403, { error: 'Доступно только владельцу.' });
+    const params = new URL(req.url, 'http://local').searchParams;
+    const id = number(params.get('m'), 1, Number.MAX_SAFE_INTEGER, 'Нужен номер сообщения.');
+    const image = await store.trainingChats.run(me.id, params.get('chat') || 'main', () => store.feed.image(id));
+    if (!image) return sendJson(res, 404, { error: 'Фото не найдено.' });
+    const { data, type } = lessonPhoto(image);
+    res.writeHead(200, { ...GUARD, 'Content-Type': type, 'Cross-Origin-Resource-Policy': 'same-origin' });
+    return res.end(data);
+  }
   if (req.method==='GET' && name==='whatsapp-qr') {
     if (me.role!=='owner') return sendJson(res,403,{error:'Доступно только владельцу.'});
     const png=whatsapp.qrImage(new URL(req.url,'http://local').searchParams.get('v'));
@@ -400,9 +434,7 @@ async function route(req, res) {
     }
     const data = Buffer.concat(chunks);
     const tag = data.toString('ascii', 0, 4), sub = data.toString('ascii', 8, 12);
-    const format = tag === 'RIFF' && sub === 'WAVE' ? 'audio/wav' : tag === 'OggS' ? 'audio/ogg'
-      : tag === 'RIFF' && sub === 'WEBP' ? 'image/webp' : data.subarray(0, 4).toString('hex') === '89504e47' ? 'image/png'
-        : data.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg' : '';
+    const format = tag === 'RIFF' && sub === 'WAVE' ? 'audio/wav' : tag === 'OggS' ? 'audio/ogg' : photoType(data);
     if (format !== type) throw new UserError('Содержимое файла не соответствует его формату.');
     const text = type.startsWith('audio/') ? await hear(data, type) : await copyOut(data, type);
     return sendJson(res, 200, { text: need(text, 'Не удалось распознать текст.', 20000) });
@@ -427,7 +459,7 @@ async function route(req, res) {
 
   const allowed = ACTIONS[me.role];
   if (!Object.hasOwn(allowed, name)) return sendJson(res, Object.hasOwn(ACTIONS.owner, name) ? 403 : 404, { error: Object.hasOwn(ACTIONS.owner, name) ? 'Это может только владелец.' : 'Не найдено.' });
-  const body = await readJson(req);
+  const body = await readJson(req, name === 'teach' && me.role === 'owner' ? PHOTO_LENGTH + 200000 : 200000);
   if (body?.expectedMode && body.expectedMode !== state.mode) throw new UserError('Режим изменился. Обновите страницу.');
   const chat = body.chatId ?? 'main';
   if (typeof chat !== 'string' || chat.length > 64 || (me.role !== 'owner' && chat !== 'main')) throw new UserError('Чат недоступен.');

@@ -1069,6 +1069,19 @@ function feedItem(m) {
     box.textContent = m.text.replace(/\n\n(Запомнить|Отправить|Верно)\?$/, '');
     box.append(el('div', 'closed', 'Предложение закрыто'));
   }
+  if (m.has_image) {
+    const link = el('a', 'photo lessonPhoto'), photo = el('img');
+    link.href = '/api/lesson-image?' + new URLSearchParams({ chat: S.chatId, m: m.id });
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.title = 'Открыть фото в полном размере';
+    photo.alt = 'Фото из чата';
+    photo.loading = 'lazy';
+    photo.onerror = () => link.textContent = 'Открыть фото';
+    photo.src = link.href;
+    link.append(photo);
+    box.prepend(link);
+  }
   if (m.at) box.append(el('span', 'at', today(m.at) ? clock(m.at) : time(m.at)));
   if (m.waiting && m.proposal) box.classList.add('proposed');
   if (m.waiting && m.proposal) row.append(button(m.changes?.some(c => c.op === 'write') ? 'Подтвердить отправку' : only('quiet') ? 'Да' : 'Запомнить', () => post('decide', { id: m.proposal, ok: true }), 'small primary'), button('Не надо', () => post('decide', { id: m.proposal, ok: false })));
@@ -1388,7 +1401,15 @@ $('search').oninput = () => { clearTimeout(typingTimer); typingTimer = setTimeou
 // Предпросмотр отделён от отправки, а отправка от записи в базу.
 let material = null;
 for (const id of ['mic','attach','sendLesson']) $(id).append(icon(id));
-function setMaterial(draft) { material = draft; $('sourceNote').hidden = !draft; }
+function setMaterial(draft) {
+  material = draft;
+  $('sourceNote').hidden = !draft;
+  const thumbnail = $('photoPreview');
+  thumbnail.hidden = !draft?.image;
+  if (draft?.image) thumbnail.src = draft.image;
+  else thumbnail.removeAttribute('src');
+  $('sourceLabel').textContent = draft?.image ? 'Фото прикреплено. Можно добавить вопрос.' : 'Из вложения · только факты для базы';
+}
 const preview = $('preview'), lesson = $('lesson'), extracted = $('materialText');
 function fitLesson() {
   lesson.style.height = '';
@@ -1400,6 +1421,7 @@ function drawComposer() {
   lesson.readOnly = readOnly;
   $('answering').hidden = !busy;
   $('sendLesson').disabled = readOnly;
+  $('discard').disabled = readOnly;
   $('interview').hidden = Boolean(mode);
   $('interview').disabled = readOnly || media;
   $('attach').disabled = readOnly || media;
@@ -1407,7 +1429,7 @@ function drawComposer() {
 }
 async function sendLesson(prompt) {
   const text = prompt || lesson.value.trim();
-  if (!text || opening || lesson.readOnly || responding.has(S.chatId) || $('mediaStatus').dataset.busy === 'true') return;
+  if ((!text && !material?.image) || opening || lesson.readOnly || responding.has(S.chatId) || $('mediaStatus').dataset.busy === 'true') return;
   if (!S.hasKey && !mode) return setupStep('stepKey');
   const now = mode, attached = material, { chatId, mode: scope, me } = S;
   if (now?.action === 'answer' && !S.feed.some(m => m.question === now.id && m.client?.startsWith('test-')) &&
@@ -1416,7 +1438,7 @@ async function sendLesson(prompt) {
   responding.add(chatId);
   drawComposer();
   conversations.render();
-  const ok = await post(now?.action || 'teach', { id: now?.id, text, material: Boolean(attached) });
+  const ok = await post(now?.action || 'teach', { id: now?.id, text, material: Boolean(attached), image: !now ? attached?.image : undefined });
   if (!S || S.me.id !== me.id || S.mode !== scope) return;
   responding.delete(chatId);
   if (ok) chatDrafts.delete(chatId);
@@ -1444,13 +1466,19 @@ const countChars = () => {
 };
 const cancelMedia = materials($, (text, name, voice) => {
   if (mode || tab !== 'teach') return;
+  if (material?.image && !voice) throw Error('Сначала отправьте или уберите фото.');
   extracted.value = text;
   $('fileName').textContent = name;
   $('previewTitle').textContent = voice ? 'Проверьте расшифровку' : 'Проверьте текст';
   preview.dataset.voice = String(voice);
   countChars();
   preview.showModal();
-}, () => S?.hasKey);
+}, () => S?.hasKey, image => {
+  if (mode || tab !== 'teach' || lesson.readOnly || opening) return;
+  if (material) throw Error('Уже есть вложение. Сначала отправьте или уберите его.');
+  setMaterial({ image });
+  lesson.focus();
+});
 extracted.oninput = countChars;
 $('cancelPreview').onclick = () => preview.close();
 preview.onclose = () => { extracted.value = ''; $('fileName').textContent = ''; };
@@ -1466,11 +1494,12 @@ $('previewForm').onsubmit = (event) => {
   lesson.scrollTop = lesson.scrollHeight;
 };
 $('discard').onclick = () => {
-  lesson.value = material?.before || '';
+  if (!material?.image) lesson.value = material?.before || '';
   setMaterial(null);
   lesson.oninput();
+  lesson.focus();
 };
-lesson.addEventListener('input', () => { if (!lesson.value.trim()) setMaterial(null); });
+lesson.addEventListener('input', () => { if (!lesson.value.trim() && !material?.image) setMaterial(null); });
 function clearWorkspace() {
   whatsapp.reset();
   checkNumber++;

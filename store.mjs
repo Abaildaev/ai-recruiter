@@ -15,7 +15,7 @@ const SECRETS = path.join(DIR, 'secrets.json');
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
 pg.types.setTypeParser(20, Number); // bigint приходит строкой, нам нужно число
 
-const TABLES = ['kv', 'rules', 'training_chats', 'proposals', 'clients', 'messages', 'questions', 'stages', 'leads', 'lead_events', 'reminders', 'feed', 'tg_refs', 'users', 'sessions', 'invites', 'inbox', 'callbacks', 'wa_receipts'];
+const TABLES = ['kv', 'rules', 'training_chats', 'proposals', 'clients', 'messages', 'questions', 'stages', 'leads', 'lead_events', 'reminders', 'feed', 'feed_images', 'tg_refs', 'users', 'sessions', 'invites', 'inbox', 'callbacks', 'wa_receipts'];
 const SCOPED = ['rules', 'proposals', 'clients', 'messages', 'questions', 'leads', 'stages', 'reminders', 'feed', 'tg_refs'];
 const CHILDREN = ['leads', 'messages', 'questions', 'reminders'];
 const COUNTED = new Set(['rules', 'proposals', 'messages', 'questions', 'leads', 'lead_events', 'reminders', 'feed', 'users','wa_receipts']); // у них номера по порядку
@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS seller.reminders(${ID}, ${CLIENT}, kind text NOT NULL
 CREATE INDEX IF NOT EXISTS reminders_due ON seller.reminders(status, due);
 CREATE INDEX IF NOT EXISTS reminders_client ON seller.reminders(client);
 CREATE TABLE IF NOT EXISTS seller.feed(${ID}, author text NOT NULL, text text NOT NULL, proposal bigint, changes jsonb, question bigint, lead bigint, client text, ${AT});
+CREATE TABLE IF NOT EXISTS seller.feed_images(feed_id bigint PRIMARY KEY REFERENCES seller.feed(id) ON DELETE CASCADE, data_url text NOT NULL);
 CREATE TABLE IF NOT EXISTS seller.tg_refs(message bigint PRIMARY KEY, question bigint, client text);
 CREATE TABLE IF NOT EXISTS seller.inbox(id bigint PRIMARY KEY, data jsonb NOT NULL, ${AT});
 CREATE TABLE IF NOT EXISTS seller.wa_receipts(${ID}, fingerprint text NOT NULL UNIQUE, ${AT});
@@ -255,6 +256,17 @@ async function copyAll(from, to) {
     await write(`LOCK TABLE ${TABLES.map((t) => `seller.${t}`)} IN EXCLUSIVE MODE`);
     if (await occupied(write)) throw new DbError('Целевая база уже содержит записи. Перенос остановлен, ничего не заменено.');
     for (const table of TABLES) {
+      // Снимки могут занимать гигабайты. Не держим всю галерею в памяти при переносе.
+      if (table === 'feed_images') {
+        let after = 0;
+        for (;;) {
+          const [row] = await read('SELECT feed_id,data_url FROM seller.feed_images WHERE feed_id>$1 ORDER BY feed_id LIMIT 1', [after]);
+          if (!row) break;
+          await write('INSERT INTO seller.feed_images(feed_id,data_url) VALUES ($1,$2)', [row.feed_id,row.data_url]);
+          after = row.feed_id;
+        }
+        continue;
+      }
       const rows = await read(`SELECT * FROM seller.${table}`);
       if (!rows.length) continue;
       const keys = Object.keys(rows[0]);
@@ -734,8 +746,9 @@ export const proposals = {
 };
 
 const lessonFilter = 'AND (NOT personal OR (material AND $4)) AND question IS NULL AND client IS NULL AND lead IS NULL';
+const hasImage = 'EXISTS(SELECT 1 FROM seller.feed_images i WHERE i.feed_id=f.id) AS has_image';
 export const feed = {
-  lessons: async (n, before = null, includeMaterials = false) => (await q(`SELECT id,author,text,changes,material FROM ${scoped('feed')}
+  lessons: async (n, before = null, includeMaterials = false) => (await q(`SELECT id,author,text,changes,material,${hasImage} FROM ${scoped('feed','f')}
     WHERE chat_id=$2 AND ($3::bigint IS NULL OR id<$3) ${lessonFilter} ORDER BY id DESC LIMIT $1`,[n,chatId(),before,includeMaterials])).reverse(),
   // При очень длинной переписке берём начало и фрагменты старых реплик по словам вопроса.
   excerpts: (before, query, includeMaterials) => q(`WITH older AS (
@@ -746,12 +759,23 @@ export const feed = {
   )
   SELECT * FROM ((SELECT * FROM older ORDER BY id LIMIT 2)
     UNION SELECT id,author,text,material FROM top WHERE rank>0) parts ORDER BY id`,[before,chatId(),query,includeMaterials]),
-  add: (item) => insert('feed', { ...item, chat_id: chatId() }),
+  add: (item, image) => {
+    const save = () => insert('feed', { ...item, chat_id: chatId() });
+    if (!image) return save();
+    return atomic(async () => {
+      const row = await save();
+      await q('INSERT INTO seller.feed_images(feed_id,data_url) VALUES ($1,$2)', [row.id,image]);
+      return row;
+    });
+  },
+  // Доступ только из контекста выбранного чата и режима. В сводку попадает лишь has_image.
+  image: async (id) => (await one(`SELECT i.data_url FROM seller.feed_images i
+    JOIN ${scoped('feed','f')} ON f.id=i.feed_id WHERE f.chat_id=$1 AND f.id=$2 AND f.material AND f.author='owner'`, [chatId(),id]))?.data_url,
   notice: (notice) => one(`SELECT * FROM ${scoped('feed')} WHERE notice=$1 AND chat_id=$2`, [notice,chatId()]),
   acknowledge: (id) => change('feed', id, { notified: true }),
   hide: (id) => change('feed', id, { personal: true }),
   // waiting: предложение ещё не подтверждено или вопрос ещё без ответа
-  recent: async (n, trainingOnly = false, before = null, chat = chatId()) => (await q(`SELECT f.*, (p.id IS NOT NULL OR coalesce(w.open, false)) AS waiting FROM ${scoped('feed', 'f')}
+  recent: async (n, trainingOnly = false, before = null, chat = chatId()) => (await q(`SELECT f.*, ${hasImage}, (p.id IS NOT NULL OR coalesce(w.open, false)) AS waiting FROM ${scoped('feed', 'f')}
     LEFT JOIN ${scoped('proposals', 'p')} ON p.id=f.proposal AND p.chat_id=f.chat_id LEFT JOIN ${scoped('questions', 'w')} ON w.id=f.question
     WHERE f.chat_id=$3 AND ($2::bigint IS NULL OR f.id<$2) ${trainingOnly ? 'AND '+visibleLesson : ''}
     ORDER BY f.id DESC LIMIT $1`, [n,before,chat])).reverse(),

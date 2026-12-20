@@ -95,7 +95,11 @@
           <div id="archivedNote" class="mode" hidden>Чат в архиве<button id="restoreThis" type="button" class="small">Восстановить</button></div>
           <div class="mode" id="mode" hidden><span id="modeText"></span><button class="small" id="modeOff">Отмена</button></div>
           <div class="mode" id="mediaStatus" role="status" hidden><span id="mediaMessage"></span><button class="small" id="cancelMedia" type="button">Отменить</button></div>
-          <div class="mode" id="sourceNote" hidden>Из вложения · только факты для базы<button class="small" type="button" id="discard">Убрать</button></div>
+          <div class="mode" id="sourceNote" hidden>
+            <img id="photoPreview" alt="Прикреплённое фото" hidden>
+            <span id="sourceLabel"></span>
+            <button class="small" type="button" id="discard">Убрать</button>
+          </div>
           <form class="composer" id="teachForm">
             <input type="file" id="attachment" accept=".txt,.md,.csv,.docx,.xlsx,.pdf,image/png,image/jpeg,image/webp,audio/*" hidden>
             <button class="tool" type="button" id="attach" aria-label="Прикрепить файл" title="До 8 МБ · PDF, DOCX, XLSX, TXT, MD, CSV, фото или аудио"></button>
@@ -103,7 +107,7 @@
             <button class="tool" type="button" id="mic" aria-label="Надиктовать сообщение" title="Надиктовать сообщение"></button>
             <button class="tool primary" type="submit" id="sendLesson" aria-label="Отправить" title="Отправить"></button>
           </form>
-          <p class="privacy dim">PDF, Word, Excel и текст до 8 МБ · Фото и голос до 2 мин распознаёт DeepSeek.</p>
+          <p class="privacy dim">Вставьте фото через ⌘V или Ctrl+V. Файлы до 8 МБ, голос до 2 мин. Фото и голос обрабатывает DeepSeek.</p>
         </section>
         <section id="outline" aria-label="Содержание базы знаний"></section>
         <section class="chat rehearsal" aria-label="Проверка">

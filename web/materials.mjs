@@ -1,6 +1,31 @@
 // Документы читаются в браузере. На сервер уходит только выбранный для обучения текст.
-// Голос и фото отправляются для распознавания отдельно от подтверждения знаний.
+// Фото до отправки сообщения остаётся в браузере. Голос распознаётся сразу.
 const MAX = 8 * 1024 * 1024;
+const isPhoto = file => file?.type?.startsWith('image/');
+
+export function clipboardPhoto(data) {
+  for (const item of data?.items || []) {
+    if (item.kind !== 'file' || !isPhoto(item)) continue;
+    const file = item.getAsFile?.();
+    if (file) return file;
+  }
+  return Array.from(data?.files || []).find(isPhoto);
+}
+
+async function readPhoto(file, signal) {
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type)) throw Error('Поддерживаются фото PNG, JPEG и WebP.');
+  const url = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => reject(Error('Не удалось открыть фото.'));
+    signal.addEventListener('abort', () => reader.abort(), { once: true });
+    reader.readAsDataURL(file);
+  });
+  const preview = new Image();
+  preview.src = url;
+  try { await preview.decode(); } catch { throw Error('Повреждённое фото. Попробуйте другой файл.'); }
+  return url;
+}
 const str = new TextDecoder();
 const xml = (data) => {
   const source = str.decode(data);
@@ -75,21 +100,20 @@ async function wav(buffer) {
 }
 
 async function extract(file, signal) {
-  if (!file.size || file.size > MAX) throw Error('Выберите непустой файл до 8 МБ.');
   const ext = file.name?.split('.').at(-1).toLowerCase();
   if (['txt','md','csv'].includes(ext)) return file.text();
   if (['docx','xlsx'].includes(ext)) return office(await file.arrayBuffer(), ext);
   if (ext === 'pdf') return pdf(await file.arrayBuffer());
   let body = file;
   if (file.type.startsWith('audio/') || ['ogg','wav','m4a','mp3','webm'].includes(ext)) body = await wav(await file.arrayBuffer());
-  else if (!['image/png','image/jpeg','image/webp'].includes(file.type)) throw Error('Формат не поддерживается. Используйте TXT, DOCX, XLSX, PDF с текстом или фото.');
+  else throw Error('Формат не поддерживается. Используйте TXT, DOCX, XLSX, PDF с текстом или фото.');
   const response = await fetch('/api/material', { method: 'POST', body, signal });
   const result = await response.json();
   if (!response.ok) throw Error(result.error || 'Не удалось распознать вложение.');
   return result.text;
 }
 
-export function materials($, setDraft, hasKey) {
+export function materials($, setDraft, hasKey, setPhoto) {
   let recorder, timer, request, cancelled, version = 0, busy = false;
   const mic = $('mic'), input = $('attachment'), add = $('attach'), status = $('mediaStatus');
   function note(text = '', problem = false) {
@@ -109,8 +133,17 @@ export function materials($, setDraft, hasKey) {
     const task = ++version;
     busy = true;
     request = new AbortController();
-    note(file.name ? 'Читаю вложение…' : 'Распознаю речь…');
+    note(file.name || isPhoto(file) ? 'Читаю вложение…' : 'Распознаю речь…');
     try {
+      if (!file.size || file.size > MAX) throw Error('Выберите непустой файл до 8 МБ.');
+      if (isPhoto(file)) {
+        const url = await readPhoto(file, request.signal);
+        if (version !== task) return;
+        busy = false;
+        setPhoto(url);
+        note();
+        return;
+      }
       const result = (await extract(file, request.signal)).trim();
       if (version !== task) return;
       if (!result) throw Error('Текста нет. Если это скан, прикрепите снимок страницы.');
@@ -123,14 +156,23 @@ export function materials($, setDraft, hasKey) {
       note(error.name === 'EncodingError' ? 'Не удалось прочитать звук. Попробуйте WAV или запишите снова.' : error.message, true);
     }
   }
+  function attach(file) {
+    if (!file || busy || add.disabled || add.hidden || $('lesson').readOnly) return;
+    if (!hasKey() && (isPhoto(file) || file.type.startsWith('audio/'))) return note('Для распознавания нужен ключ DeepSeek.', true);
+    receive(file);
+  }
   add.onclick = () => input.click();
   input.onchange = () => {
     const [file] = input.files;
     input.value = '';
-    if (!file || busy) return;
-    if (!hasKey() && (file.type.startsWith('image/') || file.type.startsWith('audio/'))) return note('Для распознавания нужен ключ DeepSeek.', true);
-    receive(file);
+    attach(file);
   };
+  $('teachForm').addEventListener('paste', event => {
+    const photo = clipboardPhoto(event.clipboardData);
+    if (!photo) return;
+    event.preventDefault(); // В буфере вместе со снимком бывает текст или имя файла.
+    attach(photo);
+  });
   const stop = () => {
     clearInterval(timer);
     if (recorder?.state === 'recording') recorder.stop();

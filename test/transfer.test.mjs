@@ -25,9 +25,10 @@ test('Локальная база → отдельный сервер PostgreSQL
     await chats.create(oldOwner);
     await store.users.remove(oldOwner);
     const work = await chats.create(owner);
+    const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
     await chats.edit(owner,work,{title:'Расписание',pinned:true});
     const proposal = await chats.run(owner,work,async () => {
-      await store.feed.add({author:'owner',text:'Приём в четверг.',personal:true,material:true});
+      await store.feed.add({author:'owner',text:'Приём в четверг.',personal:true,material:true}, image);
       const id = await store.proposals.add([{op:'add',kind:'rule',text:'Приём в четверг.'}]);
       await store.feed.add({author:'bot',text:'Запомнить?',proposal:id});
       return id;
@@ -41,6 +42,8 @@ test('Локальная база → отдельный сервер PostgreSQL
         const rows=await store.feed.recent(80,true);
         assert.deepEqual(rows.map(m=>m.text),['Приём в четверг.','Запомнить?']);
         assert.equal(rows[0].material,true);
+        assert.equal(rows[0].has_image,true);
+        assert.equal(await store.feed.image(rows[0].id),image);
         assert.equal(rows[1].waiting,true);
         assert.equal((await store.proposals.last()).id,proposal);
       });
