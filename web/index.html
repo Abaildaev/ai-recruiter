@@ -8,6 +8,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffcc00'/%3E%3Cpath d='M12.6 5h6.8L26 27H6z' fill='%2315181c'/%3E%3Cpath d='M16 7.5v4M16 14.5v4.5M16 22v5' stroke='%23ffcc00' stroke-width='2.2'/%3E%3C/svg%3E">
 <link rel="preload" href="/onest-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/workspace.css">
 </head>
 <body>
 <section class="gate" id="gate" hidden>
@@ -67,9 +68,9 @@
 
     <div class="page" data-page="teach" hidden>
       <div class="top studioTop">
-        <button id="openThreads" class="small" aria-controls="threads" aria-expanded="true" aria-label="История чатов" title="История чатов">История</button>
+        <button id="openThreads" class="quiet" aria-controls="threads" aria-expanded="true" aria-label="История чатов" title="История чатов">История</button>
         <h1>Обучение</h1>
-        <button id="quickNew" class="small" aria-label="Новый чат" title="Новый чат"></button>
+        <button id="quickNew" class="quiet" aria-label="Новый чат" title="Новый чат"></button>
         <div class="switcher push" role="group" aria-label="Раздел обучения">
           <button data-view="talk" aria-pressed="true">Чат</button><button data-view="book" aria-pressed="false">Знания</button><button data-view="try" aria-pressed="false">Проверка</button>
         </div>
@@ -77,8 +78,8 @@
       <div class="halves" id="studio" data-view="talk">
         <aside id="threads" aria-label="Чаты обучения">
           <div class="threadTop">
-            <div class="row"><h2>Чаты обучения</h2><button type="button" id="threadClose" class="quiet push" aria-label="Закрыть историю">Закрыть</button></div>
-            <button type="button" id="newThread" class="primary">Новый чат</button>
+            <div class="row"><h2>Чаты</h2><button type="button" id="threadClose" class="quiet push" aria-label="Закрыть историю">Закрыть</button></div>
+            <button type="button" id="newThread" class="small">Новый чат</button>
             <label class="threadFind"><input type="search" placeholder="Поиск по чатам" aria-label="Поиск по чатам и сообщениям" id="threadSearch" maxlength="120"></label>
           </div>
           <div id="threadList" role="list" aria-label="Сохранённые чаты"></div>
@@ -90,12 +91,10 @@
             <button class="small push" id="interview">Расспроси меня</button>
             <button id="chatDetails" class="quiet" title="Настройки чата" aria-label="Настройки чата"></button>
           </div>
-          <div class="lessonControls">
-            <label>Модель обучения<select id="lessonModel"></select></label>
-            <label>Рассуждения<select id="lessonEffort"></select></label>
-          </div>
           <div class="log" id="feed" role="log" aria-label="История обучения"></div>
-          <div id="answering" role="status" hidden>Готовлю ответ…</div>
+          <button id="jumpLatest" type="button" class="small" hidden aria-label="К последнему сообщению">↓ Вниз</button>
+          <div id="answering" role="status" hidden></div>
+          <aside id="failedLesson" hidden role="alert"><span>Сообщение не отправлено.</span><button id="restoreLesson" type="button" class="small">Вернуть текст</button></aside>
           <div id="archivedNote" class="mode" hidden>Чат в архиве<button id="restoreThis" type="button" class="small">Восстановить</button></div>
           <div class="mode" id="mode" hidden><span id="modeText"></span><button class="small" id="modeOff">Отмена</button></div>
           <div class="mode" id="mediaStatus" role="status" hidden><span id="mediaMessage"></span><button class="small" id="cancelMedia" type="button">Отменить</button></div>
@@ -107,7 +106,11 @@
           <form class="composer" id="teachForm">
             <input type="file" id="attachment" accept=".txt,.md,.csv,.docx,.xlsx,.pdf,image/png,image/jpeg,image/webp,audio/*" hidden>
             <button class="tool" type="button" id="attach" aria-label="Прикрепить файл" title="До 8 МБ · PDF, DOCX, XLSX, TXT, MD, CSV, фото или аудио"></button>
-            <textarea id="lesson" rows="1" placeholder="Добавьте информацию или задайте вопрос" aria-label="Сообщение для обучения"></textarea>
+            <textarea id="lesson" rows="1" maxlength="20000" aria-describedby="modelHint" placeholder="Добавьте информацию или задайте вопрос" aria-label="Сообщение для обучения"></textarea>
+          <div class="lessonControls">
+            <label><span>Модель обучения</span><b aria-hidden="true" id="modelShort"></b><select title="Модель обучения" id="lessonModel"></select></label>
+            <label><span>Рассуждения</span><b aria-hidden="true" id="levelShort"></b><select title="Уровень рассуждений" id="lessonEffort"></select></label>
+          </div>
             <button class="tool" type="button" id="mic" aria-label="Надиктовать сообщение" title="Надиктовать сообщение"></button>
             <button class="tool primary" type="submit" id="sendLesson" aria-label="Отправить" title="Отправить"></button>
           </form>
@@ -117,7 +120,8 @@
         <section class="chat rehearsal" aria-label="Проверка">
           <div class="head"><div><h2>Проверка ответов</h2><p class="dim">Тестовый чат без отправки в мессенджеры</p></div>
             <span class="row push"><button class="small" id="nudge">Если замолчу?</button><button class="small" data-do="resetTest">Заново</button></span></div>
-          <div class="log" id="test"></div>
+          <div class="log" id="test" role="log" aria-label="Сообщения в тестовом чате"></div>
+          <div id="testWaiting" class="dim" role="status" hidden></div>
           <form class="composer" id="testForm"><textarea id="client" rows="1" placeholder="Здравствуйте, …" aria-label="Сообщение от клиента"></textarea><button class="primary">Отправить</button></form>
         </section>
       </div>
@@ -151,7 +155,16 @@
     </div>
 
     <div class="page" data-page="setup" hidden>
-      <div class="top"><h1>Настройки</h1></div>
+      <div class="top settingsHeader"><h1>Настройки</h1>
+        <nav id="settingsNav" aria-label="Быстрый переход в настройках">
+          <button data-jump="stepKey">Модели и ключи</button>
+          <button data-jump="stepBot">Telegram</button>
+          <button data-jump="stepWhatsApp">WhatsApp</button>
+          <button data-jump="autoControl">Автоответы</button>
+          <button data-jump="stepHermes">Hermes</button>
+          <button data-jump="stepAccess">Доступ</button>
+        </nav>
+      </div>
 
       <h2 class="large">Подключения</h2>
       <section class="card steps">
@@ -350,7 +363,7 @@
         </div>
       </section>
 
-      <h2 class="large">Доступ</h2>
+      <h2 class="large" id="stepAccess">Доступ</h2>
       <section class="card steps">
         <div class="step">
           <div><h3>Сотрудники</h3><p class="dim">Менеджер видит только заявки и чаты. Владелец видит всё.</p></div>

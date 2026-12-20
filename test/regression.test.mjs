@@ -93,6 +93,21 @@ test('C04 · Ответ при недоступной модели оставл�
   assert.match(deliveries[0].text, /Передал ваш вопрос менеджеру/);
 });
 
+test('Проверка в браузере не отправляет сообщение или вопрос в мессенджеры', async () => {
+  let alerts = 0;
+  core.out.owner = async () => { alerts++; };
+  respond = () => new Response(null, { status: 402 });
+  await core.clientMessage('test-web', 'Вопрос внутри проверки');
+  const [q] = await questions.open('test-web');
+  assert.ok(q);
+  assert.ok((await db.feed.recent(6)).some(m=>m.client==='test-web' && /только в «Проверке»/.test(m.text)));
+  assert.equal((await messages.recent('test-web', 5)).at(-1).role,'assistant');
+  await core.ownerAnswer(q.id,'Ответ для проверки','web');
+  assert.equal(deliveries.length,0);
+  assert.equal(alerts,0);
+  await clients.remove('test-web');
+});
+
 test('C05 · Отказ от напоминаний отменяет запланированные сообщения бота', async () => {
   await clients.ensure('104');
   await reminders.add('104', 'asked', 'Встреча', Date.now() + hour);

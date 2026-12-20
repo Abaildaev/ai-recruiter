@@ -42,7 +42,7 @@ let tab = '', mode = null, person = null, days = 30, only = 'all', invite = '';
 const whatsapp=whatsappPanel({$,post,time});
 const EXTRA = ['follow', 'know', 'setup']; // на телефоне лежат под кнопкой «Ещё»
 const shown = {};
-const chatDrafts = new Map(), responding = new Set(), pendingLessons=new Map();
+const failedLessons = new Map(), chatDrafts = new Map(), responding = new Set(), pendingLessons=new Map();
 const modelPanel=modelControls(()=>S,drawStudio);
 let selection = 0, opening = false;
 const chatFromHash = () => location.hash.match(/^#teach\/([\w-]+)$/)?.[1];
@@ -80,18 +80,20 @@ function setWords() {
   $('wonOption').textContent = hiring() ? 'Вышел на линию' : 'Деньги получены';
   $('knowAsk').placeholder = hiring() ? 'Скажите словами, что добавить или поменять: «Стаж теперь от 5 лет»' : 'Скажите словами, что добавить или поменять: «Доставка теперь $5»';
   $('followAsk').placeholder = hiring() ? 'Пожелания рекрутёру' : 'Например, «По воскресеньям не пиши»';
-  $('lesson').placeholder = 'Сообщение…';
+  $('lesson').placeholder = 'Напишите сообщение…';
   $('client').placeholder = hiring() ? 'Здравствуйте, ищу работу…' : 'Здравствуйте, …';
 }
 
 // ---------- Связь с программой ----------
 
 class Outside extends Error {}
-async function ask(path, body) {
+async function ask(path, body, options) {
   let res;
   try {
-    res = await fetch(`/api/${path}`, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    res = await fetch(`/api/${path}`, body === undefined ? (options || {}) : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   } catch { throw new Error('CRM не отвечает. Проверьте интернет или сервер.'); }
+  if (options && res.status === 304) return null;
+  if (options && res.ok) options.etag = res.headers.get('etag');
   const data = await res.json().catch(() => ({ error: 'Сервер ответил непонятно. Обновите страницу.' }));
   if (res.status === 401 && path !== 'login') throw Object.assign(new Outside(data.error), { empty: data.empty });
   if (!res.ok) throw new Error(data.error);
@@ -190,6 +192,7 @@ function openTab(name, keepHash = false) {
   document.querySelectorAll('#nav [data-tab]').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === name));
   $('more-nav')?.setAttribute('aria-current', EXTRA.includes(name));
   document.querySelectorAll(`[data-page="${name}"] .log`).forEach((l) => { l.scrollTop = l.scrollHeight; });
+  if (name === 'teach') { busyLabel(); requestAnimationFrame(fitLesson); }
   return loadTab();
 }
 async function loadTab() {
@@ -209,7 +212,7 @@ function setMode(next) {
       showError('Восстановите беседу из архива или начните новый чат для обучения.');
       return;
     }
-    if (lesson.value.trim() || lesson.readOnly || material) {
+    if (lesson.value.trim() || lesson.readOnly || responding.has(S.chatId) || material) {
       showError('В чате обучения уже есть черновик. Сначала завершите или очистите его.');
       return;
     }
@@ -226,6 +229,7 @@ function setMode(next) {
 }
 
 function render(s) {
+  pollCache = null;
   const first = !S;
   // Вход мог смениться в соседней вкладке. Строим интерфейс заново с правами нового пользователя.
   if (S && (S.me.id !== s.me.id || S.me.role !== s.me.role)) {
@@ -286,6 +290,14 @@ function render(s) {
 
 // ---------- Обзор ----------
 
+$('settingsNav').addEventListener('click',event=>{
+  const button=event.target.closest('[data-jump]');
+  if (!button) return;
+  const target=$(button.dataset.jump);
+  if (!target || target.hidden) return;
+  target.scrollIntoView({block:'start'});
+  for (const item of $('settingsNav').children) item.setAttribute('aria-current',String(item===button));
+});
 function setupStep(id) {
   openTab('setup');
   $(id).scrollIntoView({ block: 'center' });
@@ -752,13 +764,16 @@ const narrow = matchMedia('(max-width: 1000px)');
 function studioView(view) {
   const studio = $('studio');
   const old = studio.dataset.view;
+  if (view === old && studio.dataset.narrow === String(narrow.matches)) return;
+  studio.dataset.narrow = String(narrow.matches);
   if (narrow.matches && view !== 'talk') cancelMedia();
   studio.dataset.view = view;
   document.querySelectorAll('.switcher button').forEach((b) => {
-    b.setAttribute('aria-pressed', b.dataset.view === (!narrow.matches && view === 'talk' ? 'book' : view));
+    b.setAttribute('aria-pressed', b.dataset.view === view);
   });
   if (view === 'try' && old !== view) $('test').scrollTop = $('test').scrollHeight;
-  if (view === 'talk' && old !== view && narrow.matches) $('feed').scrollTop = $('feed').scrollHeight;
+  if (view === 'talk' && old !== view && narrow.matches) jumpToLatest();
+  requestAnimationFrame(fitLesson);
 }
 document.querySelectorAll('.switcher button').forEach((b) => { b.onclick = () => studioView(b.dataset.view); });
 narrow.addEventListener('change', () => studioView($('studio').dataset.view));
@@ -825,20 +840,93 @@ const conversations = conversationPanel({
   edit: (id,fields) => post('chatEdit',{id,...fields}),
   search: async query => (await post('chatSearch',{query,partial:true}))?.result,
 });
+// Сохраняем элементы истории, раскрытые сообщения и место чтения при новом ответе.
+const logView = $('feed');
+let timeline = { chat: null, ids: [], rows: new Map() };
+const nearEnd = () => logView.scrollHeight - logView.clientHeight - logView.scrollTop < 72;
+function updateJump() {
+  $('jumpLatest').hidden = !logView.clientHeight || nearEnd();
+}
+function jumpToLatest() {
+  logView.scrollTop = logView.scrollHeight;
+  updateJump();
+}
+logView.addEventListener('scroll', updateJump, { passive: true });
+$('jumpLatest').onclick = jumpToLatest;
+
+function renderFeed(s, items, empty, emptyKey) {
+  const chat = [s.me.id, s.mode, s.chatId, s.db?.kind].join('/');
+  const changed = timeline.chat !== chat;
+  const latest = items.at(-1);
+  const outgoing = latest?.preview || (latest && latest.id === pendingLessons.get(s.chatId)?.id);
+  const follow = changed || outgoing || nearEnd();
+  const anchor = !follow && [...logView.children].find(n => n.dataset.turn && n.getBoundingClientRect().bottom > logView.getBoundingClientRect().top);
+  const offset = anchor?.getBoundingClientRect?.().top;
+  if (changed) {
+    logView.replaceChildren();
+    timeline = { chat, ids: [], rows: new Map() };
+  }
+  if (!items.length) {
+    if (timeline.emptyKey !== emptyKey) {
+      logView.replaceChildren(empty());
+      timeline = { chat, ids: [], rows: new Map(), emptyKey };
+    }
+    updateJump();
+    return;
+  }
+  if (timeline.emptyKey != null) logView.replaceChildren();
+  const ids = items.map(m => String(m.id));
+  const rows = new Map();
+  const prior = timeline.rows;
+  const overlap = ids.some(id => prior.has(id));
+  // Удалять историю при прокрутке нельзя. Ранее загруженные страницы остаются
+  // над текущими 80 сообщениями до смены диалога.
+  if (prior.size && !overlap) logView.replaceChildren();
+  const offsetInPrior = timeline.ids.indexOf(ids[0]);
+  for (const [index, key] of timeline.ids.entries()) {
+    if (ids.includes(key) || (items.length >= 80 && index < offsetInPrior)) continue;
+    prior.get(key)?.node.remove();
+  }
+  const head = items.slice(0,80);
+  if (head.length === 80 && !logView.children.length && Number.isSafeInteger(head[0].id)) {
+    logView.append(earlierButton(head));
+  }
+  // Меняем только новые или обновлённые строки. В частности, статус предложения
+  // может измениться без смены идентификатора самого сообщения.
+  let next = null;
+  for (let i=items.length-1; i>=0; i--) {
+    const item = items[i], id = ids[i], key = JSON.stringify(item), prev = prior.get(id);
+    let node = prev?.node;
+    if (!node || prev.key !== key) {
+      node = feedItem(item);
+      if (prev?.node.parentNode === logView) prev.node.replaceWith(node);
+    }
+    if (node.parentNode !== logView || node.nextElementSibling !== next) logView.insertBefore(node,next);
+    rows.set(id,{key,node});
+    next = node;
+  }
+  timeline = {chat,ids,rows};
+  if (follow) jumpToLatest();
+  else {
+    if (anchor?.isConnected) logView.scrollTop += anchor.getBoundingClientRect().top - offset;
+    updateJump();
+  }
+}
+function earlierButton(items) {
+  const earlier = button('Показать предыдущие сообщения', async () => {
+    earlier.disabled = true;
+    const log = $('feed'), older = await post('history', { before: items[0].id, partial:true });
+    earlier.disabled = false;
+    if (!earlier.isConnected || !older) return;
+    const bottom = log.scrollHeight - log.scrollTop;
+    earlier.replaceWith(...historyPage(older.result));
+    log.scrollTop = log.scrollHeight - bottom;
+  }, 'quiet earlier');
+  return earlier;
+}
 function historyPage(items) {
   const rows = items.map(feedItem);
-  if (items.length === 80) {
-    const earlier = button('Показать предыдущие сообщения', async () => {
-      earlier.disabled = true;
-      const log = $('feed'), older = await post('history', { before: items[0].id, partial:true });
-      earlier.disabled = false;
-      if (!earlier.isConnected || !older) return;
-      const bottom = log.scrollHeight - log.scrollTop;
-      earlier.replaceWith(...historyPage(older.result));
-      log.scrollTop = log.scrollHeight - bottom;
-    }, 'quiet earlier');
-    rows.unshift(earlier);
-  }
+  if (items.length === 80) rows.unshift(earlierButton(items));
   return rows;
 }
 function drawStudio(s) {
@@ -847,23 +935,24 @@ function drawStudio(s) {
   modelPanel.draw(s);
   drawComposer();
   const ready=keyPresent(s), m=selected(s);
-  $('memory').textContent = s.providers[m.provider]+(ready?' · История сохраняется':' · Нужен ключ API');
+  $('memory').textContent = s.providers[m.provider]+(ready?' · '+(s.chatId==='main'?'Общий с Hermes и Telegram':'Личный чат'):' · Нужен ключ API');
   $('memory').title = 'Вся переписка хранится в этом чате. В длинных беседах модель получает последние сообщения и подходящие фрагменты из истории.';
   $('interview').textContent = ready ? 'Расспроси меня' : 'Подключить';
   const feed = s.feed, archived = conversations.active()?.archived;
   const pending=pendingLessons.get(s.chatId);
   const sending=pending && !feed.some(item=>item.inference?.turn===pending.id);
-  block('feed', [feed, ready, m.id, s.mode, s.chatId, archived, sending && pending.id], () => {
-    if (sending) return [...historyPage(feed),feedItem(pending)];
-    if (feed.length) return historyPage(feed);
-    if (archived) return [el('p','dim empty','В этом чате нет сообщений.')];
-    const hero = el('div', 'welcome');
-    hero.append(icon('know'), el('h2', 'large', 'Соберём базу знаний вместе'),
-      el('p', 'dim', ready ? 'Расскажите о компании, надиктуйте условия или добавьте документ. Я задам вопросы и предложу записи. В базу попадёт только то, что вы подтвердите.' : 'Добавьте ключ выбранной модели, чтобы обсудить условия и разобрать материалы. Вы сами решите, что сохранить.'),
-      button(ready ? 'Начать с вопросов' : 'Подключить '+s.providers[m.provider], () => $('interview').click(), 'primary'),
-      button('Открыть базу знаний', () => goKnow(), 'quiet'));
-    return [hero];
-  });
+  const visible = sending ? [...feed, pending] : feed;
+  renderFeed(s, visible, () => {
+    if (archived) return el('p','dim empty','В этом чате нет сообщений.');
+    const hero = el('div','welcome');
+    hero.append(icon('teach'), el('h2','large',ready ? 'Чему научим '+(hiring()?'рекрутёра?':'продавца?') : 'Подключите модель'),
+      el('p','dim', ready ? (hiring() ? 'Расскажите о вакансии или приложите условия работы.' : 'Опишите товар или приложите прайс-лист.') + ' Я предложу, что добавить в базу знаний.' : 'Добавьте ключ '+s.providers[m.provider]+' в настройках, чтобы начать разговор.'));
+    const actions = el('div','starterActions');
+    actions.append(button(ready ? 'Начать с вопросов' : 'Подключить '+s.providers[m.provider], () => $('interview').click(), 'small'),
+      button('База знаний', () => goKnow(), 'quiet'));
+    hero.append(actions);
+    return hero;
+  }, [ready, m.id, archived].join('/'));
   block('outline', [s.rules, s.own, s.mode, s.shop], () => {
     const head = el('div', 'outlineHead'), list = el('div', 'chapters');
     const filled = s.own.filter(k => s.rules.some(r => r.kind === k)).length;
@@ -886,6 +975,7 @@ function drawStudio(s) {
 let checkNumber=0;
 function drawService(s) {
   whatsapp.draw(s.whatsapp);
+  $('settingsNav').querySelector('[data-jump="stepWhatsApp"]').hidden = $('stepWhatsApp').hidden;
   const u=s.service, b=u.channel;
   $('stepBusiness').hidden=!hiring();
   $('legacyModes').hidden=hiring();
@@ -1055,7 +1145,21 @@ function drawOwner(s) {
 
   $('demoRules').hidden = !s.rules.some((r) => r.demo);
   drawStudio(s);
-  block('test', [s.test, s.mode], ([test]) => test.length ? test.map((m) => {
+  drawTest(s);
+  drawKnow();
+  drawFollow();
+  drawAnswers();
+}
+let pendingTest;
+function drawTest(s) {
+  const pending = pendingTest?.mode === s.mode && pendingTest?.user === s.me.id ? pendingTest : null;
+  const received = pending && s.test.some(m => m.role==='user' && !pending.ids.has(m.id));
+  const history = pending && !received ? [...s.test, {role:'user', content:pending.text}] : s.test;
+  $('testWaiting').hidden = !pending;
+  $('testWaiting').textContent = pending ? pending.label+' · Готовлю ответ…' : '';
+  $('nudge').disabled = Boolean(pending);
+  document.querySelector('[data-do="resetTest"]').disabled = Boolean(pending);
+  block('test', [history, s.mode], ([test]) => test.length ? test.map((m) => {
     const box = el('div', `msg${m.role === 'user' ? ' mine' : ''}`, plain(m.content));
     if (m.role === 'assistant' && !m.owner) {
       if (m.inference?.model) box.prepend(el('div','modelCaption',signature(s,m.inference)));
@@ -1066,9 +1170,6 @@ function drawOwner(s) {
     return box;
   }) : [el('p', 'dim empty', `${hiring() ? 'Попробуйте «Какой график у водителей автобуса?» или «Які умови роботи?»' : 'Спросите про товар, доставку, скидку.'} Попробуйте и то, чего бот не знает: вопрос придёт в «Обучение».`)]);
   $('nudge').hidden = !s.test.length;
-  drawKnow();
-  drawFollow();
-  drawAnswers();
 }
 // Сообщение из обучения: предложение с кнопками, вопрос от кандидата или просто ответ
 function feedItem(m) {
@@ -1101,12 +1202,22 @@ function feedItem(m) {
     box.prepend(el('div','modelCaption',signature(S,m.inference) || 'CRM · служебное сообщение'));
   }
   if (m.at) box.append(el('span', 'at', today(m.at) ? clock(m.at) : time(m.at)));
+  if (m.author === 'bot' && m.text && navigator.clipboard?.writeText) {
+    const copy = button('Копировать', async () => {
+      try {
+        await navigator.clipboard.writeText(m.text);
+        copy.textContent = 'Скопировано';
+        setTimeout(() => { copy.textContent = 'Копировать'; },1600);
+      } catch { showError('Не удалось скопировать текст. Разрешите доступ к буферу обмена.'); }
+    }, 'quiet copyAnswer');
+    box.append(copy);
+  }
   if (m.waiting && m.proposal) box.classList.add('proposed');
   if (m.waiting && m.proposal) row.append(button(m.changes?.some(c => c.op === 'write') ? 'Подтвердить отправку' : only('quiet') ? 'Да' : 'Запомнить', () => post('decide', { id: m.proposal, ok: true }), 'small primary'), button('Не надо', () => post('decide', { id: m.proposal, ok: false })));
   if (m.waiting && m.proposal && m.changes?.every(c => ['add', 'update', 'shop'].includes(c.op))) {
     row.append(button('Проверить и изменить', () => reviewProposal(m)));
   }
-  if (m.waiting && m.question) row.append(button(t`Ответить клиенту`, () => setMode({ action: 'answer', id: m.question, title: m.client?.startsWith('test-') ? 'Ответ в тестовый чат' : t`Ответ уйдёт клиенту слово в слово` }), 'small primary'));
+  if (m.waiting && m.question) row.append(button(m.client==='test-web' ? 'Ответить в проверке' : t`Ответить клиенту`, () => setMode({ action: 'answer', id: m.question, title: m.client?.startsWith('test-') ? 'Ответ в тестовый чат' : t`Ответ уйдёт клиенту слово в слово` }), 'small primary'));
   if (m.client && m.author !== 'owner' && !m.client.startsWith('test')) row.append(button('Открыть чат', () => goTo(m.client)));
   if (row.childNodes.length) box.append(row);
   return box;
@@ -1375,7 +1486,22 @@ function composer(form, input, send) {
     submit.textContent = label;
   };
 }
-composer($('testForm'), $('client'), (text) => post('test', { text }));
+composer($('testForm'), $('client'), async text => {
+  const turn = { text, user:S.me.id, mode:S.mode, label:modelById(S,S.model).label,
+    ids:new Set(S.test.map(m=>m.id)) };
+  pendingTest = turn;
+  drawTest(S);
+  try {
+    const done = await post('test', { text });
+    if (done && S && done.version > S.version) await refresh();
+    return done;
+  } finally {
+    if (pendingTest === turn) {
+      pendingTest = null;
+      if (S?.me.role === 'owner') drawTest(S);
+    }
+  }
+});
 
 document.querySelectorAll('form[data-action]').forEach((form) => {
   form.onsubmit = async (e) => {
@@ -1438,21 +1564,49 @@ function fitLesson() {
   lesson.style.height = '';
   if (lesson.offsetWidth) lesson.style.height = `${lesson.scrollHeight + 2}px`;
 }
+let waitTicker;
+function busyLabel() {
+  const pending = S && pendingLessons.get(S.chatId);
+  if (!pending || tab !== 'teach' || document.hidden) return;
+  const secs = Math.floor((Date.now()-pending.at)/1000);
+  const lead = pending.request ? signature(S,pending.request) + ' · Готовлю ответ' : 'Отправляю';
+  $('answering').textContent = lead + (secs >= 3 ? ' · '+secs+' с' : '…');
+}
 function drawComposer() {
   const busy = responding.has(S.chatId), media = $('mediaStatus').dataset.busy === 'true';
-  const readOnly = busy || conversations.active()?.archived;
-  lesson.readOnly = readOnly;
+  const archived = Boolean(conversations.active()?.archived);
+  lesson.readOnly = archived;
+  lesson.placeholder = busy ? 'Можно набрать следующее сообщение…' : 'Напишите сообщение…';
   $('answering').hidden = !busy;
-  const pending=pendingLessons.get(S.chatId);
-  if (busy) $('answering').textContent=pending?.request?signature(S,pending.request)+' · Готовлю ответ…':'Отправляю…';
-  $('lessonModel').disabled=$('lessonEffort').disabled=readOnly || media;
-  $('sendLesson').disabled = readOnly;
-  $('discard').disabled = readOnly;
+  $('failedLesson').hidden = !failedLessons.has(S.chatId);
+  clearInterval(waitTicker);
+  if (busy) { busyLabel(); waitTicker = setInterval(busyLabel,1000); }
+  $('lessonModel').disabled=$('lessonEffort').disabled=archived || media;
+  $('sendLesson').disabled = busy || archived;
+  $('sendLesson').title = busy ? 'Дождитесь ответа на предыдущее сообщение' : 'Отправить';
+  $('discard').disabled = archived;
   $('interview').hidden = Boolean(mode);
-  $('interview').disabled = readOnly || media;
-  $('attach').disabled = readOnly || media;
-  $('mic').disabled = readOnly || !selected(S)?.voice || !keyPresent(S) || (media && !$('mic').classList.contains('recording'));
+  $('interview').disabled = archived || busy || media;
+  $('attach').disabled = archived || media;
+  $('mic').disabled = archived || !selected(S)?.voice || !keyPresent(S) || (media && !$('mic').classList.contains('recording'));
 }
+function recoverDraft(draft) {
+  if (draft.mode) setMode(draft.mode);
+  lesson.value = draft.text;
+  setMaterial(draft.material);
+  fitLesson();
+  lesson.focus({preventScroll:true});
+}
+$('restoreLesson').onclick = () => {
+  const draft = failedLessons.get(S.chatId);
+  if (!draft) return;
+  if (responding.has(S.chatId) || mode || material || lesson.value.trim()) {
+    return showError('Сначала отправьте или уберите текущий черновик.');
+  }
+  failedLessons.delete(S.chatId);
+  recoverDraft(draft);
+  drawComposer();
+};
 async function sendLesson(prompt) {
   const text = prompt || lesson.value.trim();
   if ((!text && !material?.image) || opening || lesson.readOnly || responding.has(S.chatId) || $('mediaStatus').dataset.busy === 'true') return;
@@ -1465,30 +1619,30 @@ async function sendLesson(prompt) {
   if (prompt && (mode || material || lesson.value.trim())) return showError('Завершите сообщение или начните новый чат для интервью.');
   const turn=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
   const request=modelPanel.pick();
-  const draft={text:lesson.value,material:attached,mode:now};
+  const draft={text,material:attached,mode:now};
   const pending={id:turn,author:'owner',text,preview:attached?.image,at:Date.now(),request:now?.action==='answer'?null:request};
   responding.add(chatId);
   pendingLessons.set(chatId,pending);
   lesson.value='';
   setMaterial(null); setMode(null); fitLesson();
   drawStudio(S);
+  if (!prompt) lesson.focus({preventScroll:true});
   const ok = await post(now?.action || 'teach', { id: now?.id, text, turn, ...request, material: Boolean(attached), image: !now ? attached?.image : undefined });
   if (!S || S.me.id !== me.id || S.mode !== scope || pendingLessons.get(chatId)!==pending) return;
   responding.delete(chatId);
   pendingLessons.delete(chatId);
   const saved=ok || (chatId===S.chatId && S.feed.some(m=>m.inference?.turn===turn));
-  if (saved) chatDrafts.delete(chatId);
-  else chatDrafts.set(chatId,draft);
-  if (chatId === S.chatId) {
-    drawStudio(S);
-    if (!saved) {
-      if (now) setMode(now);
-      lesson.value=draft.text;
-      setMaterial(attached);
-      fitLesson();
-    }
-    if (tab==='teach' && !prompt) lesson.focus({preventScroll:true});
-  } else {
+  const current = chatId === S.chatId;
+  const hasNext = current ? Boolean(lesson.value || mode || material) : chatDrafts.has(chatId);
+  if (!saved) {
+    // Никогда не затираем набранное, пока предыдущий запрос был в сети.
+    if (hasNext) failedLessons.set(chatId,draft);
+    else if (current) recoverDraft(draft);
+    else chatDrafts.set(chatId,draft);
+  }
+  if (current && ok && S !== ok && !opening && ok.chatId===chatId && ok.version>=S.version) render(ok);
+  else if (current) drawStudio(S);
+  else {
     conversations.render();
     if (ok) refresh();
   }
@@ -1496,7 +1650,8 @@ async function sendLesson(prompt) {
 lesson.oninput = fitLesson;
 lesson.onkeydown = (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault(); $('teachForm').requestSubmit();
+    e.preventDefault();
+    if (!$('sendLesson').disabled) $('teachForm').requestSubmit();
   }
 };
 $('teachForm').onsubmit = e => { e.preventDefault(); sendLesson(); };
@@ -1543,11 +1698,17 @@ $('discard').onclick = () => {
 };
 lesson.addEventListener('input', () => { if (!lesson.value.trim() && !material?.image) setMaterial(null); });
 function clearWorkspace() {
+  pendingTest = null;
+  $('testWaiting').textContent = '';
+  $('testWaiting').hidden = true;
+  clearInterval(waitTicker);
+  timeline = { chat:null, ids:[], rows:new Map() };
+  pollCache = null;
   whatsapp.reset();
   checkNumber++;
   $('serviceResult').hidden=true;
   $('serviceResult').textContent=$('profilePolicy').value='';
-  selection++; opening = false; chatDrafts.clear(); pendingLessons.clear(); responding.clear(); conversations.reset();
+  selection++; opening = false; failedLessons.clear(); chatDrafts.clear(); pendingLessons.clear(); responding.clear(); conversations.reset();
   cancelMedia(); preview.close(); $('review').close();
   setMaterial(null); setMode(null); studioView('talk');
   person = null; only = 'all'; editing = false; draft = null; dragged = null;
@@ -1562,25 +1723,38 @@ function clearWorkspace() {
 // ---------- Обновление ----------
 
 let lost = false;
+let pollCache = null, polling = false, again = false;
 async function refresh() {
   if (opening || invite || document.hidden && S) return;
+  if (polling) { again = true; return; }
+  polling = true;
   try {
     const before = S?.version, active = S?.chatId, request = selection;
     const linked = chatFromHash(), prior = S;
-    let s = await ask(statePath(active || linked,prior?.chatRevision));
-    if (s.chatRevision && s.chatRevision === prior?.chatRevision && !s.feed) {
+    const path = statePath(active || linked, prior?.chatRevision);
+    const options = { signal: AbortSignal.timeout(15000) };
+    if (pollCache && pollCache.state === prior && pollCache.path === path) options.headers = { 'If-None-Match': pollCache.tag };
+    let s = await ask(path, undefined, options);
+    // Отправка, переход к другой переписке или выход могли завершиться раньше этого опроса.
+    if (opening || request !== selection || prior !== S) return;
+    const unchanged = s === null;
+    if (unchanged) s = prior;
+    if (!unchanged && s.chatRevision && s.chatRevision === prior?.chatRevision && !s.feed) {
       s.chats = prior.chats;
       s.feed = prior.feed;
     }
     if (s.chats && ((!S && !chatFromHash()) || (S && s.mode !== S.mode))) {
       const wanted = preferredChat(s);
-      if (wanted && wanted !== s.chatId) s = await ask(statePath(wanted));
+      if (wanted && wanted !== s.chatId) { s = await ask(statePath(wanted)); options.etag = null; }
     }
-    if (opening || request !== selection || active !== S?.chatId) return;
+    if (opening || request !== selection || prior !== S) return;
     if (lost) { lost = false; showError(''); }
     const known = Boolean(S);
     if (known && S.version !== before && s.version < S.version) return;
-    render(s);
+    if (!unchanged) {
+      render(s);
+      if (options.etag) pollCache = { state: s, path, tag: options.etag };
+    }
     if (!known && linked && s.chats && s.chatId !== linked) showError('Чат по ссылке недоступен в текущем режиме. Открыт общий чат.');
     // В списке чатов и открытой карточке версии обновляются независимо.
     // Ответ соседнего запроса не должен скрыть перехват через телефон или Hermes.
@@ -1590,8 +1764,13 @@ async function refresh() {
     if (S && known && (before!==s.version || staleChat || stalePlan) && !dragged) await loadTab();
   } catch (err) {
     if (err instanceof Outside) { showGate(err.empty); if (lost) { lost = false; gateError(''); } } else if (S) { lost = true; showError(err.message); } else { showGate(); gateError(err.message); lost = true; }
+  } finally {
+    polling = false;
+    if (again) { again = false; queueMicrotask(refresh); }
   }
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+addEventListener('online', refresh);
 addEventListener('hashchange', () => {
   const token = location.hash.match(/^#invite=([\w-]+)$/)?.[1], page = currentPage();
   if (token) openInvite(token);

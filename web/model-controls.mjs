@@ -7,7 +7,7 @@ export function signature(s,info) {
   const m=modelById(s,info?.model);
   if (!m) return '';
   const label=s.efforts[info.effort] || 'Авто';
-  const reasoning=info.effort==='off'?label:(m.voice?'Уровень · ':'Запрошен уровень · ')+label;
+  const reasoning=info.effort==='off'?label:'Рассуждения · '+label.toLocaleLowerCase('ru');
   return m.label+' · '+reasoning;
 }
 
@@ -58,8 +58,18 @@ export function modelControls(state,redraw) {
       $('openStatus').textContent=s.openVerified?'Ключ проверен':'Ключ сохранён. Проверка при первом сообщении.';
       let choice;
       try { choice=JSON.parse(sessionStorage.getItem(context(s))); } catch {}
-      const hint=fill(model,effort,s,choice || s);
-      $('modelHint').textContent=hint+(selected(s).vision?' Вставка фото через ⌘V или Ctrl+V.':'')+' Файлы до 8 МБ.';
+      fill(model,effort,s,choice || s);
+      const active=selected(s), hint=$('modelHint');
+      const shortNames = { 'deepseek-flash':'DeepSeek', 'deepseek-v4.1-flash-1214-uncensored':'DS 4.1',
+        'muse-glimmer-1.5-30b-uncensored':'Muse 1.5', 'kimi-k3.1-pro-uncensored':'Kimi 3.1', 'glm-5.3-flash-uncensored':'GLM 5.3' };
+      const shortLevels = {auto:'Авто',low:'Низк.',high:'Выс.',max:'Макс.',off:'Выкл.'};
+      $('modelShort').textContent = shortNames[active.id] || active.label;
+      $('levelShort').textContent = shortLevels[effort.value] || effort.value;
+      model.title=s.providers[active.provider]+' · '+active.label;
+      effort.title='Рассуждения · '+s.efforts[effort.value];
+      const info=active.vision ? 'Фото можно вставить из буфера' : 'Для фото выберите DeepSeek';
+      hint.textContent = keyPresent(s) ? info+' · Файлы до 8 МБ' : 'Для ответа нужен ключ '+s.providers[active.provider];
+      hint.classList.toggle('keyNeeded',!keyPresent(s));
     }
   };
 }

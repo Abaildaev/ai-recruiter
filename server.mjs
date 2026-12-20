@@ -1,7 +1,8 @@
 // ИИ-рекрутёр и ИИ-продавец: запуск, сайт с CRM и команды для Hermes.
-// Программа слушает только свой компьютер. В интернет её выводит Caddy: он добавляет https.
+// CRM слушает только локальный адрес. Внешний HTTPS обслуживает обратный прокси.
 import http from 'node:http';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { isIPv4 } from 'node:net';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +30,7 @@ const { bot, connect, disconnect, download, released, replay, resume, stop, hasP
 const PORT = Number(process.env.PORT || 8770);
 const LOCAL = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 const TEST = 'test-web';
-const FILES = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/words.mjs': ['words.mjs', 'text/javascript'], '/lane.svg': ['lane.svg', 'image/svg+xml'] };
+const FILES = { '/workspace.css': ['workspace.css', 'text/css'], '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/words.mjs': ['words.mjs', 'text/javascript'], '/lane.svg': ['lane.svg', 'image/svg+xml'] };
 for (const [file, source] of Object.entries({
   'service.mjs': 'service.mjs',
   'whatsapp.mjs': 'whatsapp.mjs',
@@ -234,7 +235,7 @@ const setup = {
   },
   async domain({ domain }) {
     const clean = String(domain ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-    if (clean && !/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(clean)) throw new UserError('Адрес выглядит так: crm.example.com.');
+    if (clean && !isIPv4(clean) && !/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(clean)) throw new UserError('Укажите доменное имя или IPv4 без порта.');
     state.domain = clean;
     await save();
   },
@@ -481,7 +482,14 @@ async function route(req, res) {
   if (req.method === 'GET') {
     if (name !== 'state') return sendJson(res, 404, { error: 'Не найдено.' });
     const params = new URL(req.url, 'http://localhost').searchParams;
-    return sendJson(res, 200, await view(me,params.get('chat'),params.get('known')));
+    const snapshot = await view(me, params.get('chat'), params.get('known'));
+    // Проверка сессии и прав всегда выполняется выше. Сравниваем и живые статусы каналов,
+    // которые могут измениться, даже если в базе не было ни одной записи.
+    const payload = JSON.stringify(snapshot);
+    const etag = '"' + createHash('sha256').update(payload).digest('base64url') + '"';
+    const same = req.headers['if-none-match'] === etag;
+    res.writeHead(same ? 304 : 200, { ...GUARD, ETag: etag, 'Content-Type': 'application/json; charset=utf-8' });
+    return res.end(same ? undefined : payload);
   }
 
   const allowed = ACTIONS[me.role];

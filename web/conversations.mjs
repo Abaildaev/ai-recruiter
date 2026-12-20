@@ -1,7 +1,7 @@
 // Панель переписок в «Обучении». На узком экране тот же список открывается в диалоге.
 export function conversationPanel({ $, el, button, icon, today, date, clock, state, select, edit, search, busy }) {
   const drawer = $('threadDrawer'), pane = $('threads'), editor = $('threadEditor');
-  const collapsed = matchMedia('(max-width: 1279px)');
+  const collapsed = matchMedia('(max-width: 960px)');
   let archive = false, hidden = false, menuChat, lookup = 0, found = new Map(), filterTimer;
   let prior = '', lastSearch = '', queryPending = false;
   const query = () => $('threadSearch').value.trim().toLowerCase();
@@ -10,6 +10,7 @@ export function conversationPanel({ $, el, button, icon, today, date, clock, sta
     if (collapsed.matches) drawer.append(pane);
     else $('studio').prepend(pane);
     pane.hidden = !collapsed.matches && hidden;
+    $('openThreads').title = collapsed.matches || hidden ? 'Показать чаты' : 'Скрыть чаты';
     $('openThreads').setAttribute('aria-expanded', String(!collapsed.matches && !hidden));
     $('quickNew').hidden = !collapsed.matches && !hidden;
     $('studio').classList.toggle('withList', !collapsed.matches && !hidden);
@@ -26,6 +27,12 @@ export function conversationPanel({ $, el, button, icon, today, date, clock, sta
       $('newThread').focus({preventScroll:true});
       $('threadList').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});
     } else {
+      if (matchMedia('(min-width:1001px) and (max-width:1235px)').matches && $('studio').dataset.view !== 'talk') {
+        document.querySelector('.switcher [data-view=talk]').click();
+        hidden = false;
+        arrange();
+        return;
+      }
       hidden = !hidden;
       arrange();
     }

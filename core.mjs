@@ -77,7 +77,7 @@ async function tellOwner(text, { origin, files = [], take = false, ...refs } = {
   const existing = refs.notice && await feed.notice(refs.notice);
   if (existing?.notified) return true;
   const item = existing || await feed.add({ author: 'bot', text, ...refs, ...inference(true) });
-  if (origin === 'web') return true;
+  if (origin === 'web' || refs.client === 'test-web') return true;
   if (await out.owner({ ...item, take }, files) === false) return false;
   if (refs.notice) await feed.acknowledge(item.id);
   return true;
@@ -350,7 +350,7 @@ export function ownerAnswer(questionId, text, origin, files = []) {
     if (!question.open) return tellOwner('На этот вопрос уже ответили. Сообщение не отправлено.', { origin });
     await ownerSaid(text, question.client); // ответ одному человеку: в учёбу и в Hermes он не попадает
     if (await ownerSays(question.client, text, origin, '', files, question.id)) return undefined;
-    await tellOwner(t`✅ Передал клиенту.`, { origin });
+    await tellOwner(question.client === 'test-web' ? 'Ответ добавлен в «Проверку».' : t`✅ Передал клиенту.`, { origin });
     const words = files.some((f) => !['voice', 'photo'].includes(f.kind)) ? '' : text.replace(/^[🎤📷] ?/u, '');
     return words && !isWork(question.client) ? learn(question, words, origin) : undefined;
   });
@@ -467,6 +467,8 @@ async function deliver(client, text, owner = false, author = '', files = [], rem
   return transmit(client, message);
 }
 async function transmit(client, message) {
+  // Тест в браузере не передаёт сообщения в адаптеры мессенджеров.
+  if (client.id === 'test-web') return messages.update(message.id, {failed:false});
   let sending=false;
   try {
     if (!await stillAssigned(client,message.owner)) {
@@ -894,7 +896,8 @@ export const formText = ({ answers, verdict }) => [
 async function askOwner(client, text, problem, files = [], same = 0) {
   const question = same || await questions.add(client.id, text);
   if (same) await questions.reword(same, text);
-  await tellOwner(`${problem ? `⚠️ ${problem}\n` : ''}❓ ${who(client)}\n«${showPhones(client, text)}»${phoneLine(client)}\n\nОтветьте на это сообщение, и я передам ${t`клиенту`}.`, { question, client: client.id, files });
+  const hint = client.id === 'test-web' ? 'Ответ появится только в «Проверке».' : `Ответьте на это сообщение, и я передам ${t`клиенту`}.`;
+  await tellOwner(`${problem ? `⚠️ ${problem}\n` : ''}❓ ${who(client)}\n«${showPhones(client, text)}»${phoneLine(client)}\n\n${hint}`, { question, client: client.id, files });
 }
 
 // ---------- Напоминания ----------

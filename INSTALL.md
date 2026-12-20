@@ -1,6 +1,6 @@
 # Установить CRM через Hermes
 
-Отправьте в личный чат своего Hermes одну строку.
+Если вы получили единый комплект CRM и Hermes RU, используйте его отдельную инструкцию. Для обычной установки из GitHub отправьте в личный чат своего Hermes одну строку.
 
 > Установи всё по этой ссылке https://github.com/Abaildaev/ai-recruiter/blob/hermes-install/INSTALL.md
 
@@ -26,7 +26,7 @@
 git clone --branch hermes-install --single-branch https://github.com/Abaildaev/ai-recruiter.git "$HOME/ai-recruiter"
 ```
 
-Если выдан ZIP этой версии, используй распакованную папку с `install.sh` и `package-lock.json`. Не запрашивай у владельца ключи или пароль GitHub.
+Если выдан ZIP этой версии или уже подготовлен проверенный каталог из комплекта, пропусти клонирование и используй распакованную папку с `install.sh` и `package-lock.json`. Не запрашивай у владельца ключи или пароль GitHub.
 
 ### 3. Запусти и проверь
 
