@@ -26,7 +26,7 @@ try {
   await once(sock,'listening');
   const port=sock.address().port, base='http://127.0.0.1:'+port;
   await new Promise(resolve=>sock.close(resolve));
-  const env={HOME:cwd,PORT:String(port),SELLER_DATA:join(cwd,'data'),DEEPSEEK_API_KEY:'offline-only'};
+  const env={HOME:cwd,PORT:String(port),SELLER_DATA:join(cwd,'data')};
   await writeFile(join(cwd,'no-network.mjs'),`
     import { setTimeout as wait } from 'node:timers/promises';
     globalThis.fetch = async (url,opts) => {
@@ -51,8 +51,8 @@ try {
   const post=(name,body,cookie='')=>fetch(base+'/api/'+name,{method:'POST',headers:{origin:base,'content-type':'application/json',cookie},body:JSON.stringify(body)});
   const reg=await post('accept',{token,login,password});
   assert.equal(reg.status,200);
-  const cookie=reg.headers.get('set-cookie').split(';')[0];
-  assert.equal((await post('openKey',{key:'ou-offline-fixture'},cookie)).status,200);
+  const ownerCookie=reg.headers.get('set-cookie').split(';')[0];
+  const state=async()=>(await fetch(base+'/api/state',{headers:{cookie:ownerCookie}})).json();
   browser=await puppeteer.launch({headless:true,executablePath,args:['--disable-background-networking','--disable-sync','--no-first-run']});
   const page=await browser.newPage(), errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -68,13 +68,29 @@ try {
     if (r.url().startsWith(base+'/') || /^(data|blob|about):/.test(r.url())) return r.continue();
     return r.abort();
   });
-  await page.goto(base+'/#teach');
+  await page.goto(base+'/#setup');
   const visible=selector=>page.waitForSelector(selector,{visible:true});
   await visible('#login');
   await page.type('#login',login);
   await page.type('#password',password);
   await page.click('#gateSend');
+  await visible('#stepOpen input');
+  await page.type('#stepOpen input','ou-offline-fixture');
+  await page.click('#stepOpen form button');
+  const first='deepseek-v4.1-flash-1214-uncensored';
+  await page.waitForFunction(id=>document.querySelector('#workModel').value===id && document.getElementById('workHint').textContent.includes('нажмите'),{},first);
+  assert.equal((await state()).hasKey,false,'Сохранение ключа не должно переключать провайдера');
+  page.once('dialog',d=>d.dismiss());
+  await page.click('#modelSettings button');
+  await page.waitForFunction(()=>!document.querySelector('#modelSettings button').disabled);
+  assert.equal((await state()).model,'deepseek-flash');
+  page.once('dialog',d=>d.accept());
+  await page.click('#modelSettings button');
+  await page.waitForFunction(()=>document.querySelector('#modelSettings button').textContent==='Сохранено');
+  assert.equal((await state()).model,first);
+  await page.click('#nav [data-tab=teach]');
   await visible('#lesson');
+  assert.equal(await page.$eval('#lessonModel',x=>x.value),first);
   assert.equal(await page.$$eval('#lessonModel option',xs=>xs.length),5);
   await page.select('#lessonModel','kimi-k3.1-pro-uncensored');
   await page.select('#lessonEffort','high');
@@ -123,7 +139,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('#testWaiting').hidden);
   assert.equal(await page.$eval('#test',x=>x.innerText.split('Проверка кандидата').length-1),1);
   assert.deepEqual(errors,[]);
-  console.log('OK · вход, чаты, модель, рассуждения, задержка, повторный Enter, черновики, сбой сети, 8 размеров экрана и тест кандидата.');
+  console.log('OK · вход, первый ключ, отмена, выбор модели, чаты, модель, рассуждения, задержка, повторный Enter, черновики, сбой сети, 8 размеров экрана и тест кандидата.');
 } finally {
   if (browser) await browser.close();
   if (child) { child.kill('SIGTERM'); await closed; }

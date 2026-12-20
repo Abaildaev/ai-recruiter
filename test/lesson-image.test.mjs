@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { writeFile, copyFile, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -76,7 +77,7 @@ test('Фото в обучении передаётся модели вмест�
   }
   const accept = async (url, login) => {
     const token = new URLSearchParams(new URL(url.trim()).hash.slice(1)).get('invite');
-    const accepted = await api('accept', {}, { token, login, password: 'Temporary-fixture-973' });
+    const accepted = await api('accept', {}, { token, login, password: randomBytes(18).toString('hex') });
     assert.equal(accepted.status, 200);
     return { Cookie: accepted.headers.get('set-cookie').split(';')[0] };
   };

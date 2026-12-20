@@ -45,15 +45,21 @@ export function modelControls(state,redraw) {
   model.onchange=effort.onchange=change;
   function workHint(s,settings) {
     $('workHint').textContent=fill(work,level,s,settings);
-    if (!keyPresent(s,modelById(s,work.value))) $('workHint').textContent+=' Сначала добавьте ключ.';
+    const hint=$('workHint');
+    if (!keyPresent(s,modelById(s,work.value))) hint.textContent+=' Сначала добавьте ключ.';
+    else if (!s.hasKey) hint.textContent='Ключ сохранён. Выберите модель и нажмите «Сохранить». '+hint.textContent;
   }
   work.onchange=level.onchange=()=>workHint(state(),{model:work.value,effort:level.value});
   let saved='';
   return {
     pick,
     draw(s) {
-      const revision=[s.me.id,s.model,s.effort].join('/');
-      workHint(s,revision!==saved?s:{model:work.value,effort:level.value});
+      // Предлагаем вариант с сохранённым ключом только в форме. Рабочий бот
+      // и чаты сохраняют прежний выбор до явного подтверждения владельца.
+      const suggested=!s.hasKey && s.models.find(m=>keyPresent(s,m));
+      const revision=[s.me.id,s.model,s.effort,suggested?.id].join('/');
+      const initial=suggested?{model:suggested.id,effort:'auto'}:s;
+      workHint(s,revision!==saved?initial:{model:work.value,effort:level.value});
       saved=revision;
       $('openStatus').textContent=s.openVerified?'Ключ проверен':'Ключ сохранён. Проверка при первом сообщении.';
       let choice;

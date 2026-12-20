@@ -301,7 +301,7 @@ $('settingsNav').addEventListener('click',event=>{
 function setupStep(id) {
   openTab('setup');
   $(id).scrollIntoView({ block: 'center' });
-  $(id).querySelector('input')?.focus({ preventScroll: true });
+  $(id).querySelector('input,select')?.focus({ preventScroll: true });
 }
 function overviewStatus(s,known) {
   const u=s.service,b=u.channel;
@@ -325,12 +325,14 @@ async function openStage(key) {
 function drawStart(s) {
   const nobody = !s.badges.clients, known = s.rules.some((r) => r.kind === (hiring() ? 'vacancy' : 'product') && !r.demo);
   const u=s.service, b=u.channel, st=overviewStatus(s,known);
+  const activeModel=modelById(s,s.model);
+  const modelStep=s.hasKey?keyPanel(activeModel):s.hasDeepseek || s.hasOpen?'stepModel':'stepOpen';
   $('pulse').hidden=$('todayTasks').hidden=!hiring();
   $('todo').hidden=hiring();
   if(hiring()) {
     const indicators=[
       ['Рекрутёр',st.title,st.available,'autoControl'],
-      [s.providers[modelById(s,s.model).provider],!s.hasKey?'Нет ключа':u.modelError?'Нужна проверка':u.modelChecked && Date.now()-u.modelChecked<=900000?'Подключён':'Ключ сохранён',st.ai,keyPanel(modelById(s,s.model))],
+      [s.hasKey?s.providers[activeModel.provider]:'Модель ИИ',!s.hasKey?(modelStep==='stepModel'?'Выбрать модель':'Добавить ключ'):u.modelError?'Нужна проверка':u.modelChecked && Date.now()-u.modelChecked<=900000?'Подключён':'Ключ сохранён',st.ai,modelStep],
       ['Рабочий Telegram',st.tg?b.username?'@'+b.username:'Подтверждён':!s.bot.saved?'Не подключён':!u.online?'Нет связи':accountLabels[b.status],st.tg,s.bot.saved?'stepBusiness':'stepBot'],
       ['WhatsApp',waLabel(u.whatsapp),st.wa,'stepWhatsApp'],
       ['Hermes',st.watch?'Проверка в '+clock(u.lastWatch):u.lastWatch?'Проверка устарела':'Нет проверок',st.watch,'stepHermes']
@@ -353,7 +355,7 @@ function drawStart(s) {
     }));
   }
   const steps = [
-    [hiring()?st.ai:s.hasKey, 'Подключить модель ИИ', 'Для диалога, фото и диктовки нужен ключ API.', () => setupStep('stepKey')],
+    [hiring()?st.ai:s.hasKey, 'Подключить модель ИИ', 'Выберите OpenUncensored или DeepSeek и сохраните модель бота.', () => setupStep(modelStep)],
     [known && !u.hold, u.hold?'Исправить условия вакансии':'Собрать базу знаний в чате', u.hold?'Приглашения остановлены. Проверьте оформление.':'Обсудите условия с помощником и подтвердите записи.', () => { if(u.hold)return goKnow('vacancy'); openTab('teach'); studioView('talk'); }],
     [known && s.hasKey && s.test.some(m => m.role === 'assistant' && !m.owner && !m.failed), 'Проверить ответы', 'Попробуйте задать вопрос в тестовом чате.', () => { openTab('teach'); studioView('try'); }],
     [hiring()?st.profile:s.bot.saved, hiring()?'Подключить WhatsApp или Telegram':'Подключить Telegram', hiring()?'Выберите канал для откликов и подтвердите профиль.':'Сначала добавьте токен бота CRM.', () => setupStep(hiring()?s.bot.saved && !u.whatsapp?.mode?'stepBusiness':'stepWhatsApp':'stepBot')],
@@ -1520,6 +1522,7 @@ document.querySelectorAll('form[data-action]').forEach((form) => {
     if (action === 'database') { $('dbBoth').hidden = !both; $('dbResult').textContent = ''; }
     if (done && !both && form.id !== 'settings' && action!=='modelSettings') form.reset();
     if (done && action === 'invite') showInvite(done.result);
+    if (done && ['openKey','key'].includes(action) && !done.hasKey && tab==='setup') setupStep('stepModel');
     if (done && ['settings', 'domain','modelSettings'].includes(action)) { send.textContent = 'Сохранено'; setTimeout(() => { send.textContent = title; }, 2000); }
     send.disabled = false;
   };

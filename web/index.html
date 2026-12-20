@@ -157,7 +157,7 @@
     <div class="page" data-page="setup" hidden>
       <div class="top settingsHeader"><h1>Настройки</h1>
         <nav id="settingsNav" aria-label="Быстрый переход в настройках">
-          <button data-jump="stepKey">Модели и ключи</button>
+          <button data-jump="stepOpen">Модели и ключи</button>
           <button data-jump="stepBot">Telegram</button>
           <button data-jump="stepWhatsApp">WhatsApp</button>
           <button data-jump="autoControl">Автоответы</button>
@@ -168,20 +168,20 @@
 
       <h2 class="large">Подключения</h2>
       <section class="card steps">
-        <div class="step" id="stepKey">
-          <div><h3>DeepSeek</h3><p class="dim">Оригинальная модель с поддержкой фото и голоса.</p></div>
-          <div>
-            <form class="off" data-action="key"><input name="key" type="password" placeholder="sk-…" autocomplete="off" aria-label="Ключ DeepSeek"><button class="primary">Подключить</button></form>
-            <p class="dim off">Ключ создаётся на <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com/api_keys</a>.</p>
-            <p class="on row"><span class="ok" id="spent"></span><button class="small push" data-do="forgetKey">Забыть ключ</button></p>
-          </div>
-        </div>
         <div class="step" id="stepOpen">
-          <div><h3>OpenUncensored</h3><p class="dim">Один ключ для четырёх моделей.</p></div>
+          <div><h3>OpenUncensored</h3><p class="dim">Один ключ для DeepSeek, Kimi, Muse Glimmer и GLM.</p></div>
           <div>
             <form class="off" data-action="openKey"><input name="key" type="password" placeholder="ou-…" autocomplete="off" aria-label="Ключ OpenUncensored" required><button class="primary">Сохранить ключ</button></form>
             <p class="dim off">Получите ключ на <a href="https://openuncensored.com/" target="_blank" rel="noopener">openuncensored.com</a>. CRM проверит его при первом сообщении.</p>
             <p class="on row"><span id="openStatus"></span><button class="small push" data-do="forgetOpenKey">Забыть ключ</button></p>
+          </div>
+        </div>
+        <div class="step" id="stepKey">
+          <div><h3>DeepSeek</h3><p class="dim">Прямое подключение к DeepSeek Flash. Поддерживает фото и голос.</p></div>
+          <div>
+            <form class="off" data-action="key"><input name="key" type="password" placeholder="sk-…" autocomplete="off" aria-label="Ключ DeepSeek"><button class="primary">Подключить</button></form>
+            <p class="dim off">Ключ создаётся на <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com/api_keys</a>.</p>
+            <p class="on row"><span class="ok" id="spent"></span><button class="small push" data-do="forgetKey">Забыть ключ</button></p>
           </div>
         </div>
         <div class="step" id="stepModel">
