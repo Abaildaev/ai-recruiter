@@ -217,10 +217,9 @@
               <div class="row"><button class="primary" id="waStart" type="button">Получить QR-код</button></div>
             </div>
             <form id="waApprove" class="waForm" hidden>
-              <label>Условия обработки данных<input id="waPolicy" name="policy" type="url" required placeholder="https://…" autocomplete="off" maxlength="480"></label>
               <label>Кому отвечать<select id="waScope"><option value="test">Только тестовому номеру</option><option value="all">Всем, кто напишет</option></select></label>
               <label id="waPilotField">Тестовый номер с кодом страны<input id="waPilot" type="tel" placeholder="+996 …" maxlength="25" autocomplete="off"></label>
-              <p class="dim">Укажите, как долго хранится переписка и что передаётся в DeepSeek. До согласия кандидата ИИ не получает его сообщения. CRM отвечает в течение 24 часов с последнего входящего.</p>
+              <p class="dim">CRM запросит согласие кандидата в чате до передачи сообщений в DeepSeek. Ответить можно в течение 24 часов после последнего входящего сообщения.</p>
               <button class="primary" id="waConfirm">Подтвердить номер</button>
             </form>
             <p class="dim" id="waNext" hidden></p>

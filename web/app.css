@@ -737,7 +737,8 @@ body:has(#threadDrawer[open],#threadEditor[open]) { overflow: hidden; }
 #stepWhatsApp .waForm {grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
 .waForm label {display:grid;gap:5px;font-size:14px;font-weight:520;min-width:0}
 .waForm input,.waForm select {font-weight:400;width:100%;font-size:15px}
-.waForm button,.waForm p,#waPilotField {grid-column:1/-1;justify-self:start}
+.waForm button,.waForm p {grid-column:1/-1;justify-self:start}
+#waApprove:has(#waPilotField[hidden]) label:first-child {grid-column:1/-1}
 .waMethods {display:flex;background:var(--soft);border-radius:9px;padding:4px;gap:3px;justify-self:start}
 .waMethods button {border:1px solid transparent;background:none;padding:7px 16px;font-size:14px;color:var(--dim)}
 .waMethods [aria-pressed=true] {border-color:var(--line);background:var(--bg);color:var(--text);box-shadow:0 1px 3px #10131512}

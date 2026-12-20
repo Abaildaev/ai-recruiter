@@ -57,10 +57,9 @@ export function whatsappPanel({$,post,time}) {
     $('waDeviceHint').hidden=connected;
     $('waApprove').hidden=!w.online || (cloud && !w.hooked);
     $('waConfirm').textContent=w.confirmed?'Сохранить настройки':'Подтвердить номер';
-    const next=[w.code,w.policy,w.testPhone].join('/');
+    const next=[w.code,w.testPhone].join('/');
     if (next!==revision) {
       revision=next;
-      $('waPolicy').value=w.policy || '';
       $('waScope').value=!w.confirmed || test?'test':'all';
       $('waPilot').value=w.testPhone || '';
       scope();
@@ -104,7 +103,7 @@ export function whatsappPanel({$,post,time}) {
     const test=$('waScope').value==='test', pilot=$('waPilot').value.trim();
     if (test && !pilot) return;
     if (!test && !confirm('Разрешить CRM отвечать всем, кто напишет на номер WhatsApp …'+current.suffix+'?')) return;
-    await act('approve',{policy:$('waPolicy').value.trim(),pilot:test?pilot:''});
+    await act('approve',{pilot:test?pilot:''});
   };
   $('waForget').onclick=async()=>{
     const detail=current.mode==='web'?'Локальная сессия будет удалена. Проверьте список связанных устройств на телефоне.':'Ключи будут удалены с этого сервера. Настройки в Meta останутся.';

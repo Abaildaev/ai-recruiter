@@ -17,7 +17,7 @@ const {state,secrets,clients,inbox,messages,rules}=store;
 const wa=await import('../whatsapp.mjs'), biz=await import('../business.mjs');
 const {desk}=await import('../operations.mjs');
 const {cloudDownload}=await import('../whatsapp-cloud.mjs');
-const {webEvent}=await import('../whatsapp-web.mjs');
+const {webEvent,webSession}=await import('../whatsapp-web.mjs');
 const tg=await import('../telegram.mjs');
 const original=globalThis.fetch;
 const policy='https://example.invalid/privacy', account='15550000222', other='15550000999';
@@ -79,7 +79,7 @@ async function hook(body,signature,method='POST',params='') {
 }
 const verify=token=>hook('',null,'GET','?hub.mode=subscribe&hub.challenge=2017&hub.verify_token='+token);
 const command=(action,body={})=>wa.configureWhatsApp({code:state.whatsapp?.id,action,...body});
-const approve=(pilot='')=>command('approve',{policy,pilot});
+const approve=(pilot='')=>command('approve',{pilot});
 const cloud=async(pilot='')=>{
   await command('cloud',config);
   assert.equal((await verify(config.verify)).status,200);
@@ -156,6 +156,46 @@ test('Cloud API — адрес подтверждается кодом, тело
   await assert.rejects(command('web'),/отключите/);
 });
 
+test('WhatsApp без ссылки сохраняет проверку вакансии и ключа, Telegram по-прежнему требует HTTPS',async()=>{
+  await command('cloud',config);
+  await verify(config.verify);
+  secrets.deepseek='';
+  await assert.rejects(approve(),/DeepSeek/);
+  secrets.deepseek='offline';
+  const vacancy=rules.all().find(r=>r.kind==='vacancy');
+  await rules.remove(vacancy.id);
+  try { await assert.rejects(approve(),/вакансию/); }
+  finally { await rules.add('vacancy',vacancy.text); }
+  assert.throws(()=>biz.checkedPolicy(''),/HTTPS/);
+  await command('approve',{policy:'',pilot:peer});
+  assert.equal(wa.ownerSettings().status,'active');
+  assert.ok(state.whatsapp.policy);
+  assert.ok(!('policy' in wa.ownerSettings()));
+  await approve(peer);
+  await incoming('Здравствуйте');
+  const notice=outgoing[0].text.body;
+  assert.match(notice,/CRM.*DeepSeek/);
+  assert.match(notice,/Отзываю согласие/);
+  assert.doesNotMatch(notice,/https?:|whatsapp:|Условия и срок|undefined|null/);
+  assert.equal(calls.length,0);
+  assert.ok(!biz.authorized(await clients.get(id)));
+  await incoming('Согласен');
+  assert.ok(biz.authorized(await clients.get(id)));
+  await approve();
+  assert.ok(biz.authorized(await clients.get(id)));
+});
+
+test('Изменение тестового номера сохраняет ранее указанную ссылку и полученное согласие',async()=>{
+  await command('cloud',config);
+  await verify(config.verify);
+  await command('approve',{policy});
+  await optIn();
+  assert.ok(outgoing[0].text.body.includes(policy));
+  await approve(peer);
+  assert.equal(state.whatsapp.policy,policy);
+  assert.ok(biz.authorized(await clients.get(id)));
+});
+
 test('Отклик в WhatsApp без Telegram — согласие, источник, анкета, повторы и перезапуск',async()=>{
   await cloud();
   assert.equal(tg.bot.status,'off');
@@ -166,6 +206,8 @@ test('Отклик в WhatsApp без Telegram — согласие, источ�
   await incoming(one,one);
   assert.equal(outgoing.length,1);
   assert.match(outgoing[0].text.body,/Згоден/);
+  assert.match(outgoing[0].text.body,/CRM.*DeepSeek/);
+  assert.doesNotMatch(outgoing[0].text.body,/https?:|whatsapp:|Умови та строк|undefined|null/);
   assert.equal(outgoing[0].to,peer);
   assert.equal(calls.length,0);
   assert.equal((await messages.recent(id,10)).length,0);
@@ -427,6 +469,24 @@ class TestWeb extends EventEmitter {
       body,timestamp:now(),rawData:{notifyName:'Водитель'}};
   }
 }
+test('Повторный запрос QR освобождает профиль Chrome с Puppeteer 26 и не закрывает браузер дважды',async()=>{
+  for (const closesItself of [false,true]) {
+    const device=new TestWeb();
+    let closes=0;
+    const browser=device.pupBrowser={
+      connected:true,
+      async close() { closes++; await wait(5); this.connected=false; }
+    };
+    device.destroy=async()=>{
+      if (closesItself) await browser.close();
+    };
+    const session=webSession(device,{failure:()=>assert.fail('Ошибка закрытия браузера')});
+    await session.close();
+    assert.equal(browser.connected,false);
+    assert.equal(closes,1);
+    assert.ok(!device.logoutCalled);
+  }
+});
 async function linked() {
   const client=new TestWeb();
   await wa.configureWhatsApp({action:'web'},async()=>client);
@@ -450,6 +510,9 @@ test('QR — нет импорта групп и статусов. Собств�
   await until(()=>outgoing.length===1);
   await settle();
   assert.equal(outgoing[0].to,peer+'@c.us');
+  assert.match(outgoing[0].body,/CRM.*DeepSeek/);
+  assert.doesNotMatch(outgoing[0].body,/https?:|whatsapp:|Условия и срок|undefined|null/);
+  assert.equal(calls.length,0);
   assert.equal((await clients.get(id)).paused,false);
   device.emit('message_create',device.message('Согласен'));
   await until(()=>outgoing.length===2);

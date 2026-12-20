@@ -106,8 +106,12 @@ export function webSession(client,events) {
     start:()=>client.initialize(),
     async close(logout=false) {
       closed=true;
+      const browser=client.pupBrowser;
       if (logout) await client.logout().catch(()=>{});
       await client.destroy().catch(()=>{});
+      // whatsapp-web.js проверяет isConnected(), а в Puppeteer 26 осталось свойство connected.
+      // Дожидаемся освобождения профиля Chrome перед повторным запросом QR-кода.
+      if (browser?.connected) await browser.close().catch(()=>events.failure());
     },
     async send(peer,text) {
       const to=phone(peer) ? peer+'@c.us' : peer;

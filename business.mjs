@@ -59,12 +59,16 @@ export function businessState() {
     policy:b.policy, confirmed:b.confirmed, connected:b.connected, rights:b.rights };
 }
 
-export function checkedPolicy(policy) {
+// Согласие привязано к ссылке или к версии уведомления в самом чате.
+// Непустой идентификатор нужен также доске анкет, задачам и отчётам.
+const WHATSAPP_NOTICE = 'whatsapp:notice:v1';
+export function checkedPolicy(policy, {allowInline=false}={}) {
   if (state.mode!=='hiring') throw new DbError('Выберите режим набора сотрудников.');
   if (!secrets.deepseek || !rules.all().some(r=>r.kind==='vacancy' && !r.demo)) {
     throw new DbError('Подключите DeepSeek и добавьте подтверждённую вакансию.');
   }
   if (unsafeOffer(rules.all())) throw new DbError(holdReason);
+  if (allowInline && (policy==null || policy==='' || policy===WHATSAPP_NOTICE)) return WHATSAPP_NOTICE;
   let url;
   try { url=new URL(String(policy)); } catch {}
   if (!url || url.protocol!=='https:' || url.username || url.password || url.href.length>480) {
@@ -134,11 +138,13 @@ export function advertSource(text) {
   const code=String(text||'').match(/\[(s_[a-f0-9]{10})\]\s*$/u)?.[1];
   return code && state.sources.find(x=>x.code===code)?.code;
 }
-export function consentPrompt(lang='ru', policy=state.business.policy) {
-  if (lang==='uk') return `Вітаю! Я ШІ-помічник із найму. Щоб обговорити вакансію та заповнити анкету, ми збережемо листування в CRM і передамо текст, голосові повідомлення та фото в DeepSeek для обробки. Умови та строк зберігання — ${policy}
+export function consentPrompt(lang='ru', policy=state.business?.policy) {
+  const link=policy?.startsWith('https://')
+    ? (lang==='uk'?' Умови та строк зберігання — ':' Условия и срок хранения — ')+policy : '';
+  if (lang==='uk') return `Вітаю! Я ШІ-помічник із найму. Щоб обговорити вакансію та заповнити анкету, ми збережемо листування в CRM і передамо текст, голосові повідомлення та фото в DeepSeek для обробки.${link}
 
 Якщо розмова перерветься, я можу нагадати про вакансію. Щоб вимкнути нагадування, напишіть «Не нагадуйте». Для згоди напишіть «Згоден» або «Згодна», для розмови з людиною — «Менеджер». Відкликати дозвіл можна словами «Відкликаю згоду».`;
-  return `Здравствуйте! Я ИИ-помощник по найму. Чтобы обсудить вакансию и заполнить анкету, мы сохраним переписку в CRM и передадим текст, голосовые и фото в DeepSeek для обработки. Условия и срок хранения — ${policy}
+  return `Здравствуйте! Я ИИ-помощник по найму. Чтобы обсудить вакансию и заполнить анкету, мы сохраним переписку в CRM и передадим текст, голосовые и фото в DeepSeek для обработки.${link}
 
 Если разговор прервётся, я могу напомнить о вакансии. Чтобы отключить напоминания, напишите «Не напоминайте». Если вы согласны, напишите «Согласен» или «Согласна». Чтобы поговорить с сотрудником, напишите «Менеджер». Отозвать разрешение можно фразой «Отзываю согласие».`;
 }

@@ -30,7 +30,7 @@ const offline=error=>{
 
 export function ownerSettings() {
   const w=state.whatsapp;
-  return { ...waState(), code:w?.id, policy:w?.policy || '', testPhone:w?.pilot || '',
+  return { ...waState(), code:w?.id, testPhone:w?.pilot || '',
     hooked:!!w?.hooked, qr:current(w)?waLive.qr:0,
     callback:state.domain?'https://'+state.domain+hookPath:hookPath };
 }
@@ -328,7 +328,8 @@ export function configureWhatsApp(body,makeClient=webClient) {
     if (action!=='approve' || !waOnline() || (w.mode==='cloud' && !w.hooked)) {
       throw new DbError('Сначала проверьте подключение WhatsApp и настройку webhook для Cloud API.');
     }
-    const policy=checkedPolicy(body.policy);
+    // Смена тестового номера не должна сбрасывать ранее сохранённую ссылку и согласия.
+    const policy=checkedPolicy(body.policy ?? w.policy,{allowInline:true});
     const pilot=String(body.pilot || '').trim().replace(/[+ ()-]/g,'');
     if ((body.pilot && !phone(pilot)) || pilot===w.account) throw new DbError('Для теста введите другой номер с кодом страны.');
     if (!w.confirmed || w.pilot!==pilot || w.policy!==policy) {

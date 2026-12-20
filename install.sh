@@ -23,7 +23,7 @@ if ! crm_node_ready; then
   done
 fi
 if ! crm_node_ready; then
-  if [[ " $* " == *" --check "* ]]; then echo 'Нет подходящего Node.js для проверки.' >&2; exit 1; fi
+  if [[ " $* " == *" --check "* || " $* " == *" --check-whatsapp "* ]]; then echo 'Нет подходящего Node.js для проверки.' >&2; exit 1; fi
   if [[ -e .runtime/node ]]; then echo 'Проверьте имеющийся каталог .runtime/node.' >&2; exit 1; fi
   case "$(uname -m)" in
     x86_64|amd64) arch=x64 ;;
@@ -54,4 +54,13 @@ if ! crm_node_ready; then
   hash -r
 fi
 crm_node_ready || { echo 'Нужен Node.js 24 с npm.' >&2; exit 1; }
+if [[ $# -eq 1 && "$1" == --check-whatsapp ]]; then
+  [[ -f node_modules/whatsapp-web.js/package.json && -f node_modules/qrcode/package.json ]] ||
+    { echo 'Сначала установите зависимости CRM через bash install.sh.' >&2; exit 1; }
+  # В systemd CRM работает с NoNewPrivileges=true.
+  if [[ "$system" == linux ]] && command -v setpriv >/dev/null; then
+    exec setpriv --no-new-privs node "$app/lab/whatsapp-qr-check.mjs"
+  fi
+  exec node "$app/lab/whatsapp-qr-check.mjs"
+fi
 exec node "$app/bootstrap.mjs" "$@"
