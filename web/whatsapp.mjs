@@ -1,14 +1,18 @@
 const labels={
-  off:'Не подключён',starting:'Подключаемся…',qr:'Отсканируйте QR-код',offline:'Нет связи',
+  demo:'Тест связи включён',off:'Не подключён',starting:'Подключаемся…',qr:'Отсканируйте QR-код',offline:'Нет связи',
   webhook:'Ожидаем webhook',pending:'Подтвердите номер',paused:'Автоответы на паузе',active:'Подключён'
 };
 export const waLabel=w=>w?.active && w.pilot?'Тестовый режим':labels[w?.status] || labels.off;
 
 export function whatsappPanel({$,post,time}) {
   let choice='cloud', current, revision='', busy=false;
-  const buttons=['waStart','waRetry','waForget','waConfirm','waCloud','waWeb'];
+  const buttons=['waStart','waEndDemo','waRetry','waForget','waConfirm','waCloud','waWeb'];
   function scope() {
-    const test=$('waScope').value==='test';
+    const test=$('waScope').value!=='all', demo=$('waScope').value.startsWith('demo');
+    $('waDemoHint').hidden=$('waScope').value!=='demo';
+    $('waAIHint').hidden=$('waScope').value!=='demoAI';
+    $('waRealHint').hidden=demo;
+    $('waConfirm').textContent=demo?(current?.status==='demo'?'Начать тест заново':'Запустить тест'):current?.confirmed?'Сохранить настройки':'Подтвердить номер';
     $('waPilotField').hidden=!test;
     $('waPilot').required=test;
     $('waPilot').disabled=!test;
@@ -38,7 +42,7 @@ export function whatsappPanel({$,post,time}) {
     if (connected) choose(w.mode);
     $('waMethods').hidden=connected;
     $('waState').textContent=[connected && (cloud?'Cloud API':'WhatsApp Web'),w.suffix && '…'+w.suffix,waLabel(w)].filter(Boolean).join(' · ');
-    $('waState').classList.toggle('ok',w.active);
+    $('waState').classList.toggle('ok',w.active || w.status==='demo');
     $('waError').textContent=w.error || (w.lastFailure>w.lastSent && w.lastFailure>Date.now()-900000?'Проверьте доставку последнего сообщения в WhatsApp.':'');
     $('waActivity').textContent=[w.lastIn && 'Входящее '+time(w.lastIn),w.lastSent && 'Отправлено '+time(w.lastSent)].filter(Boolean).join(' · ');
     $('waCloudForm').hidden=connected;
@@ -56,16 +60,16 @@ export function whatsappPanel({$,post,time}) {
     else if ($('waQR').getAttribute('src')!==src) $('waQR').src=src;
     $('waDeviceHint').hidden=connected;
     $('waApprove').hidden=!w.online || (cloud && !w.hooked);
-    $('waConfirm').textContent=w.confirmed?'Сохранить настройки':'Подтвердить номер';
-    const next=[w.code,w.testPhone].join('/');
+    $('waEndDemo').hidden=!(w.demoUntil>Date.now());
+    const next=[w.code,w.testPhone,w.confirmed,w.demoUntil,w.demoAI].join('/');
     if (next!==revision) {
       revision=next;
-      $('waScope').value=!w.confirmed || test?'test':'all';
+      $('waScope').value=!w.confirmed?(w.demoAI?'demoAI':'demo'):test?'test':'all';
       $('waPilot').value=w.testPhone || '';
       scope();
     }
-    $('waNext').hidden=!w.confirmed || !w.online;
-    $('waNext').textContent=w.status==='paused'?'Включите автоответы в разделе «Управление и контроль».':
+    $('waNext').hidden=(!w.confirmed && w.status!=='demo') || !w.online;
+    $('waNext').textContent=w.status==='demo'?'Тест до '+time(w.demoUntil)+'. Напишите «Проверка» со второго номера. После теста подтвердите номер в нужном режиме ИИ.':w.status==='paused'?'Включите автоответы в разделе «Управление и контроль».':
       test?'Напишите с тестового номера и проверьте согласие и передачу диалога сотруднику.':
       'Кандидаты могут написать в WhatsApp. Ссылки для вакансий доступны в разделе объявлений.';
     $('waControls').hidden=!connected;
@@ -88,6 +92,7 @@ export function whatsappPanel({$,post,time}) {
     const form=e.currentTarget;
     if (await act('cloud',Object.fromEntries(new FormData(form)))) form.reset();
   };
+  $('waEndDemo').onclick=()=>act('endDemo');
   $('waStart').onclick=()=>act('web');
   $('waRetry').onclick=()=>act('retry');
   $('waCopy').onclick=async()=>{
@@ -100,10 +105,11 @@ export function whatsappPanel({$,post,time}) {
   };
   $('waApprove').onsubmit=async e=>{
     e.preventDefault();
-    const test=$('waScope').value==='test', pilot=$('waPilot').value.trim();
+    const test=$('waScope').value!=='all', demo=$('waScope').value.startsWith('demo'), pilot=$('waPilot').value.trim();
     if (test && !pilot) return;
     if (!test && !confirm('Разрешить CRM отвечать всем, кто напишет на номер WhatsApp …'+current.suffix+'?')) return;
-    await act('approve',{pilot:test?pilot:''});
+    if (demo && current.confirmed && !confirm('Отключить рабочие ответы WhatsApp и начать тест? После теста нужно снова подтвердить номер.')) return;
+    await act('approve',{pilot:test?pilot:'',demo,demoAI:$('waScope').value==='demoAI'});
   };
   $('waForget').onclick=async()=>{
     const detail=current.mode==='web'?'Локальная сессия будет удалена. Проверьте список связанных устройств на телефоне.':'Ключи будут удалены с этого сервера. Настройки в Meta останутся.';

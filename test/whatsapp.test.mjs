@@ -658,3 +658,120 @@ test('Переключение с QR на Cloud API не переносит со
   assert.match(outgoing.at(-1).text.body,/Согласен/);
   assert.ok(!biz.authorized(await clients.get(id)));
 });
+
+test('Тест без обучения работает только с одним номером, не меняет паузу и не создаёт кандидатов',async()=>{
+  await command('cloud',config);
+  await verify(config.verify);
+  const vacancy=rules.all().find(r=>r.kind==='vacancy');
+  await rules.remove(vacancy.id);
+  state.automation=false;
+  delete secrets.deepseek;
+  try {
+    await assert.rejects(command('approve',{demo:true}),/номер/);
+    await assert.rejects(command('approve',{demo:true,pilot:account}),/номер/);
+    await command('approve',{demo:true,pilot:peer});
+    assert.equal(wa.ownerSettings().status,'demo');
+    assert.equal(wa.ownerSettings().active,false);
+    assert.equal(state.automation,false);
+    assert.equal(biz.connected(state.whatsapp.id),false);
+    const msg=text('Проверка');
+    await incoming(text('Привет',{from:other}),msg,msg);
+    assert.equal(outgoing.length,1);
+    assert.equal(outgoing[0].to,peer);
+    assert.match(outgoing[0].text.body,/Проверка прошла/);
+    await incoming('Время');
+    assert.match(outgoing[1].text.body,/UTC/);
+    await assert.rejects(approve(),/вакансию/);
+    await incoming('Стоп');
+    await incoming('Тест');
+    assert.equal(wa.ownerSettings().status,'pending');
+    assert.equal(outgoing.length,2);
+    assert.equal(calls.length,0);
+    assert.ok(!await clients.get(id));
+  } finally { await rules.add('vacancy',vacancy.text); }
+});
+
+test('Тест по QR работает с LID и отключается вручную и через 15 минут',async()=>{
+  const client=new TestWeb();
+  await wa.configureWhatsApp({action:'web'},async()=>client);
+  client.emit('ready');
+  await until(()=>wa.ownerSettings().status==='pending');
+  const start=()=>command('approve',{demo:true,pilot:peer});
+  delete secrets.deepseek;
+  await start();
+  client.emit('message_create',{...client.message('Привет'),from:'8809090909090@lid'});
+  await until(()=>outgoing.length);
+  await settle();
+  assert.match(outgoing[0].body,/тестовый помощник/);
+  await command('endDemo');
+  client.emit('message_create',client.message('Тест'));
+  await settle();
+  await start();
+  state.whatsapp.demoUntil=Date.now()-1;
+  client.emit('message_create',client.message('Тест'));
+  await settle();
+  assert.equal(outgoing.length,1);
+  assert.equal(calls.length,0);
+  assert.ok(!await clients.get(id));
+});
+
+test('При смене провайдера кандидат заново видит условия, прежнее согласие не используется',async()=>{
+  await cloud();
+  await optIn();
+  assert.equal(calls.length,1);
+  try {
+    secrets.llm={model:'kimi-k3.1-pro-uncensored',effort:'auto'};
+    assert.equal(biz.authorized(await clients.get(id)),false);
+    await incoming('Согласен');
+    assert.match(outgoing.at(-1).text.body,/OpenUncensored/);
+    assert.equal(calls.length,1);
+    assert.equal(biz.authorized(await clients.get(id)),false);
+  } finally { delete secrets.llm; }
+});
+
+test('ИИ до обучения отвечает после согласия без истории, вакансий и карточки кандидата',async()=>{
+  await command('cloud',config);
+  await verify(config.verify);
+  const initial=rules.all().find(r=>r.kind==='vacancy');
+  await rules.remove(initial.id);
+  try {
+    const start=()=>command('approve',{demo:true,demoAI:true,pilot:peer});
+    delete secrets.deepseek;
+    await assert.rejects(start(),/ключ/);
+    secrets.deepseek='offline';
+    state.automation=false;
+    await start();
+    await incoming('Привет');
+    assert.match(outgoing[0].text.body,/DeepSeek.*Согласен/);
+    await incoming('Вопрос до согласия');
+    await incoming('Согласен');
+    assert.equal(calls.length,0);
+    model=()=>({reply:'Четыре.'});
+    await incoming('Сколько будет 2 + 2?');
+    assert.equal(outgoing.at(-1).text.body,'Четыре.');
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].messages.length,2);
+    assert.equal(calls[0].messages[1].content,'Сколько будет 2 + 2?');
+    assert.ok(!await clients.get(id));
+    assert.equal(state.automation,false);
+    await incoming('Стоп');
+    await incoming('Ещё раз');
+    assert.equal(calls.length,1);
+  } finally { await rules.add('vacancy',initial.text); }
+});
+
+test('Действующий тест ИИ прерывается при завершении из CRM',async()=>{
+  await cloud(peer);
+  await command('approve',{demo:true,demoAI:true,pilot:peer});
+  await incoming('Привет');
+  await incoming('Согласен');
+  const answer=Promise.withResolvers();
+  model=()=>answer.promise;
+  await hook(payload({messages:[text('Новый вопрос')]}));
+  await until(()=>calls.length);
+  await command('endDemo');
+  answer.resolve({reply:'Уже поздно'});
+  await settle();
+  assert.equal(outgoing.length,2);
+  assert.equal(wa.ownerSettings().status,'pending');
+});

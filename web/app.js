@@ -1,3 +1,4 @@
+import { modelControls, modelById, keyPanel, keyPresent, signature, selected } from '/model-controls.mjs';
 import { whatsappPanel, waLabel } from '/whatsapp.mjs';
 import { accountLabels, callbackReason, showHealth, showQuality, showReport, showExamples } from '/service.mjs';
 import { conversationPanel } from '/conversations.mjs';
@@ -41,7 +42,8 @@ let tab = '', mode = null, person = null, days = 30, only = 'all', invite = '';
 const whatsapp=whatsappPanel({$,post,time});
 const EXTRA = ['follow', 'know', 'setup']; // на телефоне лежат под кнопкой «Ещё»
 const shown = {};
-const chatDrafts = new Map(), responding = new Set();
+const chatDrafts = new Map(), responding = new Set(), pendingLessons=new Map();
+const modelPanel=modelControls(()=>S,drawStudio);
 let selection = 0, opening = false;
 const chatFromHash = () => location.hash.match(/^#teach\/([\w-]+)$/)?.[1];
 const currentPage = () => location.hash.slice(1).split('/')[0];
@@ -316,7 +318,7 @@ function drawStart(s) {
   if(hiring()) {
     const indicators=[
       ['Рекрутёр',st.title,st.available,'autoControl'],
-      ['DeepSeek',!s.hasKey?'Нет ключа':u.modelError?'Нужна проверка':u.modelChecked && Date.now()-u.modelChecked<=900000?'Подключён':'Ключ сохранён',st.ai,'stepKey'],
+      [s.providers[modelById(s,s.model).provider],!s.hasKey?'Нет ключа':u.modelError?'Нужна проверка':u.modelChecked && Date.now()-u.modelChecked<=900000?'Подключён':'Ключ сохранён',st.ai,keyPanel(modelById(s,s.model))],
       ['Рабочий Telegram',st.tg?b.username?'@'+b.username:'Подтверждён':!s.bot.saved?'Не подключён':!u.online?'Нет связи':accountLabels[b.status],st.tg,s.bot.saved?'stepBusiness':'stepBot'],
       ['WhatsApp',waLabel(u.whatsapp),st.wa,'stepWhatsApp'],
       ['Hermes',st.watch?'Проверка в '+clock(u.lastWatch):u.lastWatch?'Проверка устарела':'Нет проверок',st.watch,'stepHermes']
@@ -339,8 +341,8 @@ function drawStart(s) {
     }));
   }
   const steps = [
-    [hiring()?st.ai:s.hasKey, 'Подключить DeepSeek', 'Для диалога, фото и диктовки нужен ключ API.', () => setupStep('stepKey')],
-    [known && !u.hold, u.hold?'Исправить условия вакансии':'Собрать базу знаний в чате', u.hold?'Приглашения остановлены. Проверьте оформление.':'Обсудите условия с DeepSeek и подтвердите записи.', () => { if(u.hold)return goKnow('vacancy'); openTab('teach'); studioView('talk'); }],
+    [hiring()?st.ai:s.hasKey, 'Подключить модель ИИ', 'Для диалога, фото и диктовки нужен ключ API.', () => setupStep('stepKey')],
+    [known && !u.hold, u.hold?'Исправить условия вакансии':'Собрать базу знаний в чате', u.hold?'Приглашения остановлены. Проверьте оформление.':'Обсудите условия с помощником и подтвердите записи.', () => { if(u.hold)return goKnow('vacancy'); openTab('teach'); studioView('talk'); }],
     [known && s.hasKey && s.test.some(m => m.role === 'assistant' && !m.owner && !m.failed), 'Проверить ответы', 'Попробуйте задать вопрос в тестовом чате.', () => { openTab('teach'); studioView('try'); }],
     [hiring()?st.profile:s.bot.saved, hiring()?'Подключить WhatsApp или Telegram':'Подключить Telegram', hiring()?'Выберите канал для откликов и подтвердите профиль.':'Сначала добавьте токен бота CRM.', () => setupStep(hiring()?s.bot.saved && !u.whatsapp?.mode?'stepBusiness':'stepWhatsApp':'stepBot')],
     ...(hiring()?[
@@ -842,18 +844,23 @@ function historyPage(items) {
 function drawStudio(s) {
   studioView($('studio').dataset.view);
   conversations.render();
+  modelPanel.draw(s);
   drawComposer();
-  $('memory').textContent = s.hasKey ? 'DeepSeek · История сохраняется' : 'DeepSeek · Нужен ключ API';
-  $('memory').title = 'Вся переписка хранится в этом чате. В длинных беседах DeepSeek получает последние сообщения и подходящие фрагменты из истории.';
-  $('interview').textContent = s.hasKey ? 'Расспроси меня' : 'Подключить';
+  const ready=keyPresent(s), m=selected(s);
+  $('memory').textContent = s.providers[m.provider]+(ready?' · История сохраняется':' · Нужен ключ API');
+  $('memory').title = 'Вся переписка хранится в этом чате. В длинных беседах модель получает последние сообщения и подходящие фрагменты из истории.';
+  $('interview').textContent = ready ? 'Расспроси меня' : 'Подключить';
   const feed = s.feed, archived = conversations.active()?.archived;
-  block('feed', [feed, s.hasKey, s.mode, s.chatId, archived], () => {
+  const pending=pendingLessons.get(s.chatId);
+  const sending=pending && !feed.some(item=>item.inference?.turn===pending.id);
+  block('feed', [feed, ready, m.id, s.mode, s.chatId, archived, sending && pending.id], () => {
+    if (sending) return [...historyPage(feed),feedItem(pending)];
     if (feed.length) return historyPage(feed);
     if (archived) return [el('p','dim empty','В этом чате нет сообщений.')];
     const hero = el('div', 'welcome');
     hero.append(icon('know'), el('h2', 'large', 'Соберём базу знаний вместе'),
-      el('p', 'dim', s.hasKey ? 'Расскажите о компании, надиктуйте условия или добавьте документ. Я задам вопросы и предложу записи. В базу попадёт только то, что вы подтвердите.' : 'Подключите DeepSeek, чтобы обсудить условия голосом или текстом и разобрать материалы. Вы сами решите, что сохранить.'),
-      button(s.hasKey ? 'Начать с вопросов' : 'Подключить DeepSeek', () => $('interview').click(), 'primary'),
+      el('p', 'dim', ready ? 'Расскажите о компании, надиктуйте условия или добавьте документ. Я задам вопросы и предложу записи. В базу попадёт только то, что вы подтвердите.' : 'Добавьте ключ выбранной модели, чтобы обсудить условия и разобрать материалы. Вы сами решите, что сохранить.'),
+      button(ready ? 'Начать с вопросов' : 'Подключить '+s.providers[m.provider], () => $('interview').click(), 'primary'),
       button('Открыть базу знаний', () => goKnow(), 'quiet'));
     return [hero];
   });
@@ -889,10 +896,10 @@ function drawService(s) {
   $('profileState').classList.toggle('ok',b.active);
   $('profileHint').textContent=b.status==='missing' ?
     'В @BotFather включите Secretary Mode. В Telegram откройте «Настройки → Автоматизация чатов», выберите бота и разрешите ответы только в рабочих чатах.' :
-    b.status==='pending' ? 'Сверьте профиль и укажите условия. Для старта нужны ключ DeepSeek и подтверждённая вакансия.' :
+    b.status==='pending' ? 'Сверьте профиль и укажите условия. Для старта нужны ключ ИИ и подтверждённая вакансия.' :
     b.status==='restricted' || b.status==='disconnected' ? 'Подключите бота в настройках Telegram и дайте право отвечать.' :
     b.status==='unverified' ? 'Проверка прав не прошла. До восстановления связи автоматические ответы остановлены.' :
-    'CRM отвечает в течение 24 часов после сообщения кандидата. Для обработки в DeepSeek сначала запрашивается согласие.';
+    'CRM отвечает в течение 24 часов после сообщения кандидата. Для обработки сервисом ИИ сначала запрашивается согласие.';
   $('verifyProfile').hidden=!b.code;
   $('profileLabel').hidden=!b.code;
   $('profileLabel').textContent=b.code ? [b.username && '@'+b.username, 'ID …'+b.suffix, 'Код '+b.code].filter(Boolean).join(' · ') : '';
@@ -953,7 +960,7 @@ $('dailyForm').onsubmit=async e=>{
 };
 for (const [id,action,display] of [['serviceHealth','health',showHealth],['serviceQuality','quality',showQuality],['serviceReport','report',showReport],['serviceExamples','examples',showExamples]]) {
   $(id).onclick=async()=>{
-    if (action==='examples' && !confirm('Проверить три вымышленных диалога через DeepSeek? Запросы расходуют баланс. Сообщения людям не отправляются.')) return;
+    if (action==='examples' && !confirm('Проверить три вымышленных диалога через выбранную модель? Запросы расходуют баланс. Сообщения людям не отправляются.')) return;
     const n=++checkNumber, box=$('serviceResult');
     box.hidden=false;
     box.textContent='Проверяю…';
@@ -967,7 +974,7 @@ for (const [id,action,display] of [['serviceHealth','health',showHealth],['servi
 function drawOwner(s) {
   drawService(s);
   drawStart(s);
-  for (const [id, on] of [['stepKey', s.hasKey], ['stepBot', s.bot.saved], ['stepDb', s.db.kind === 'supabase']]) {
+  for (const [id, on] of [['stepKey', s.hasDeepseek], ['stepOpen',s.hasOpen], ['stepBot', s.bot.saved], ['stepDb', s.db.kind === 'supabase']]) {
     $(id).querySelectorAll('.on').forEach((e) => { e.hidden = !on; });
     $(id).querySelectorAll('.off').forEach((e) => { e.hidden = on; });
   }
@@ -976,9 +983,10 @@ function drawOwner(s) {
   const live = hiring() ? current.available : s.service.automation && s.bot.username && s.hasKey && !s.bot.error && setupDone;
   $('botState').hidden = false;
   $('botState').classList.toggle('live', Boolean(live));
-  $('botState').textContent = !s.service.automation ? 'Автоответы на паузе' : live && s.service.channel.active ? 'Рабочий Telegram подключён' : live ? `Бот на связи: @${s.bot.username}` : !s.hasKey ? 'Бот не отвечает: нет ключа DeepSeek' : !s.bot.saved ? 'Бот не подключён к Telegram' : s.bot.error ? 'Бот не отвечает: ошибка Telegram' : !setupDone ? t`Нужны данные о товаре. Вопросы получит менеджер.` : 'Бот подключается…';
+  $('botState').textContent = !s.service.automation ? 'Автоответы на паузе' : live && s.service.channel.active ? 'Рабочий Telegram подключён' : live ? `Бот на связи: @${s.bot.username}` : !s.hasKey ? 'Бот не отвечает: нет ключа модели' : !s.bot.saved ? 'Бот не подключён к Telegram' : s.bot.error ? 'Бот не отвечает: ошибка Telegram' : !setupDone ? t`Нужны данные о товаре. Вопросы получит менеджер.` : 'Бот подключается…';
   if (hiring() && live && current.wa) $('botState').textContent=current.tg?'WhatsApp и Telegram на связи':s.whatsapp.pilot?'WhatsApp · тестовый режим':'WhatsApp подключён';
-  if (hiring() && !live) $('botState').textContent=!s.service.automation?'Автоответы на паузе':s.service.hold?'Проверьте условия вакансии':!current.ai?'Проверьте DeepSeek':!setupDone?'Добавьте вакансию':s.whatsapp?.mode?'WhatsApp · '+waLabel(s.whatsapp):!s.bot.saved?'Подключите канал связи':!s.service.online?'Нет связи с Telegram':accountLabels[s.service.channel.status];
+  if (hiring() && !live) $('botState').textContent=!s.service.automation?'Автоответы на паузе':s.service.hold?'Проверьте условия вакансии':!current.ai?'Проверьте модель ИИ':!setupDone?'Добавьте вакансию':s.whatsapp?.mode?'WhatsApp · '+waLabel(s.whatsapp):!s.bot.saved?'Подключите канал связи':!s.service.online?'Нет связи с Telegram':accountLabels[s.service.channel.status];
+  if (s.whatsapp?.status==='demo') $('botState').textContent='WhatsApp · тест для одного номера до '+time(s.whatsapp.demoUntil);
   $('spent').textContent = `Подключён. Потрачено примерно $${s.spent.toFixed(4)}`;
   $('storageText').textContent = s.db.kind === 'supabase' ? 'Данные хранятся в Supabase.' : 'Локальная база работает. Supabase можно подключить позже через Hermes или здесь.';
   $('dbName').textContent = `Подключён ${s.db.host}`;
@@ -1050,6 +1058,7 @@ function drawOwner(s) {
   block('test', [s.test, s.mode], ([test]) => test.length ? test.map((m) => {
     const box = el('div', `msg${m.role === 'user' ? ' mine' : ''}`, plain(m.content));
     if (m.role === 'assistant' && !m.owner) {
+      if (m.inference?.model) box.prepend(el('div','modelCaption',signature(s,m.inference)));
       const row = el('div', 'row');
       row.append(button('Исправить', () => setMode({ action: 'fix', id: m.id, title: 'Объясните, как надо было ответить' })));
       box.append(row);
@@ -1065,6 +1074,12 @@ function drawOwner(s) {
 function feedItem(m) {
   const box = el('div', `msg${m.author === 'owner' ? ' mine' : ''}`, m.text), row = el('div', 'row'), only = (op) => m.changes?.every((c) => c.op === op);
   box.dataset.turn = m.id;
+  if (m.preview) {
+    const image=el('img','pendingPhoto');
+    image.alt='Отправляемое фото';
+    image.src=m.preview;
+    box.prepend(image);
+  }
   if (m.proposal && !m.waiting) {
     box.textContent = m.text.replace(/\n\n(Запомнить|Отправить|Верно)\?$/, '');
     box.append(el('div', 'closed', 'Предложение закрыто'));
@@ -1081,6 +1096,9 @@ function feedItem(m) {
     photo.src = link.href;
     link.append(photo);
     box.prepend(link);
+  }
+  if (m.author==='bot' && m.inference) {
+    box.prepend(el('div','modelCaption',signature(S,m.inference) || 'CRM · служебное сообщение'));
   }
   if (m.at) box.append(el('span', 'at', today(m.at) ? clock(m.at) : time(m.at)));
   if (m.waiting && m.proposal) box.classList.add('proposed');
@@ -1366,12 +1384,17 @@ document.querySelectorAll('form[data-action]').forEach((form) => {
     send.disabled = true;
     const body = Object.fromEntries(new FormData(form));
     if (form.id === 'settings') body.photos = form.elements.photos.checked;
+    if (action==='modelSettings' && modelById(S,S.model).provider!==modelById(S,body.model).provider &&
+      !confirm('Сменить сервис для рабочих чатов на '+S.providers[modelById(S,body.model).provider]+'? После согласия ему будут передаваться сообщения и контекст диалога.')) {
+      send.disabled=false;
+      return;
+    }
     const done = await post(action, body);
     const both = action === 'database' && done?.result === 'both';
     if (action === 'database') { $('dbBoth').hidden = !both; $('dbResult').textContent = ''; }
-    if (done && !both && form.id !== 'settings') form.reset();
+    if (done && !both && form.id !== 'settings' && action!=='modelSettings') form.reset();
     if (done && action === 'invite') showInvite(done.result);
-    if (done && ['settings', 'domain'].includes(action)) { send.textContent = 'Сохранено'; setTimeout(() => { send.textContent = title; }, 2000); }
+    if (done && ['settings', 'domain','modelSettings'].includes(action)) { send.textContent = 'Сохранено'; setTimeout(() => { send.textContent = title; }, 2000); }
     send.disabled = false;
   };
 });
@@ -1420,36 +1443,55 @@ function drawComposer() {
   const readOnly = busy || conversations.active()?.archived;
   lesson.readOnly = readOnly;
   $('answering').hidden = !busy;
+  const pending=pendingLessons.get(S.chatId);
+  if (busy) $('answering').textContent=pending?.request?signature(S,pending.request)+' · Готовлю ответ…':'Отправляю…';
+  $('lessonModel').disabled=$('lessonEffort').disabled=readOnly || media;
   $('sendLesson').disabled = readOnly;
   $('discard').disabled = readOnly;
   $('interview').hidden = Boolean(mode);
   $('interview').disabled = readOnly || media;
   $('attach').disabled = readOnly || media;
-  $('mic').disabled = readOnly || !S.hasKey || (media && !$('mic').classList.contains('recording'));
+  $('mic').disabled = readOnly || !selected(S)?.voice || !keyPresent(S) || (media && !$('mic').classList.contains('recording'));
 }
 async function sendLesson(prompt) {
   const text = prompt || lesson.value.trim();
   if ((!text && !material?.image) || opening || lesson.readOnly || responding.has(S.chatId) || $('mediaStatus').dataset.busy === 'true') return;
-  if (!S.hasKey && !mode) return setupStep('stepKey');
+  const choice=selected(S);
+  if (!keyPresent(S) && !mode) return setupStep(keyPanel(choice));
+  if (material?.image && !choice.vision) return showError('Для фото выберите DeepSeek.');
   const now = mode, attached = material, { chatId, mode: scope, me } = S;
   if (now?.action === 'answer' && !S.feed.some(m => m.question === now.id && m.client?.startsWith('test-')) &&
       !confirm(t`Отправить сообщение клиенту?\n\n${text}`)) return;
   if (prompt && (mode || material || lesson.value.trim())) return showError('Завершите сообщение или начните новый чат для интервью.');
+  const turn=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
+  const request=modelPanel.pick();
+  const draft={text:lesson.value,material:attached,mode:now};
+  const pending={id:turn,author:'owner',text,preview:attached?.image,at:Date.now(),request:now?.action==='answer'?null:request};
   responding.add(chatId);
-  drawComposer();
-  conversations.render();
-  const ok = await post(now?.action || 'teach', { id: now?.id, text, material: Boolean(attached), image: !now ? attached?.image : undefined });
-  if (!S || S.me.id !== me.id || S.mode !== scope) return;
+  pendingLessons.set(chatId,pending);
+  lesson.value='';
+  setMaterial(null); setMode(null); fitLesson();
+  drawStudio(S);
+  const ok = await post(now?.action || 'teach', { id: now?.id, text, turn, ...request, material: Boolean(attached), image: !now ? attached?.image : undefined });
+  if (!S || S.me.id !== me.id || S.mode !== scope || pendingLessons.get(chatId)!==pending) return;
   responding.delete(chatId);
-  if (ok) chatDrafts.delete(chatId);
+  pendingLessons.delete(chatId);
+  const saved=ok || (chatId===S.chatId && S.feed.some(m=>m.inference?.turn===turn));
+  if (saved) chatDrafts.delete(chatId);
+  else chatDrafts.set(chatId,draft);
   if (chatId === S.chatId) {
-    if (ok) {
-      if (!prompt) lesson.value = '';
-      setMaterial(null); setMode(null); fitLesson();
+    drawStudio(S);
+    if (!saved) {
+      if (now) setMode(now);
+      lesson.value=draft.text;
+      setMaterial(attached);
+      fitLesson();
     }
-    drawComposer();
-  } else if (ok) refresh();
-  conversations.render();
+    if (tab==='teach' && !prompt) lesson.focus({preventScroll:true});
+  } else {
+    conversations.render();
+    if (ok) refresh();
+  }
 }
 lesson.oninput = fitLesson;
 lesson.onkeydown = (e) => {
@@ -1473,12 +1515,12 @@ const cancelMedia = materials($, (text, name, voice) => {
   preview.dataset.voice = String(voice);
   countChars();
   preview.showModal();
-}, () => S?.hasKey, image => {
+}, () => keyPresent(S), image => {
   if (mode || tab !== 'teach' || lesson.readOnly || opening) return;
   if (material) throw Error('Уже есть вложение. Сначала отправьте или уберите его.');
   setMaterial({ image });
   lesson.focus();
-});
+},()=>selected(S));
 extracted.oninput = countChars;
 $('cancelPreview').onclick = () => preview.close();
 preview.onclose = () => { extracted.value = ''; $('fileName').textContent = ''; };
@@ -1505,7 +1547,7 @@ function clearWorkspace() {
   checkNumber++;
   $('serviceResult').hidden=true;
   $('serviceResult').textContent=$('profilePolicy').value='';
-  selection++; opening = false; chatDrafts.clear(); responding.clear(); conversations.reset();
+  selection++; opening = false; chatDrafts.clear(); pendingLessons.clear(); responding.clear(); conversations.reset();
   cancelMedia(); preview.close(); $('review').close();
   setMaterial(null); setMode(null); studioView('talk');
   person = null; only = 'all'; editing = false; draft = null; dragged = null;

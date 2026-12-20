@@ -69,7 +69,58 @@ export async function webEvent(client,m,action='message') {
 // Сравниваем именно ID. Одинаковый текст, отправленный сотрудником, ставит ИИ на паузу.
 export function webSession(client,events) {
   const sent=new Set(), sending=new Set();
-  let closed=false, chain=Promise.resolve();
+  const addresses=new Map(), active=new Map();
+  let closed=false, chain=Promise.resolve(), presence=Promise.resolve();
+  // Один аккаунт может отвечать сразу в нескольких чатах. Команды статуса
+  // идут по порядку, а зависший вызов браузера не блокирует отправку.
+  async function bounded(fn) {
+    let timer;
+    try {
+      await Promise.race([Promise.resolve().then(fn),new Promise(resolve=>{ timer=setTimeout(resolve,1800); })]);
+    } catch {} finally { clearTimeout(timer); }
+  }
+  function markPresence() {
+    return presence=presence.then(()=>bounded(()=>active.size && !closed
+      ? client.sendPresenceAvailable?.() : client.sendPresenceUnavailable?.()));
+  }
+  async function stopTyping(peer,entry=active.get(peer)) {
+    if (active.get(peer)!==entry) return;
+    active.delete(peer);
+    clearInterval(entry?.timer);
+    if (entry?.chat?.clearState) void bounded(()=>entry.chat.clearState());
+    if (!active.size) await markPresence();
+  }
+  async function typing(peer,guard) {
+    const to=addresses.get(peer) || (phone(peer) ? peer+'@c.us' : peer);
+    if (closed || !direct(to)) return;
+    const prev=active.get(peer);
+    clearInterval(prev?.timer);
+    const entry={chat:prev?.chat};
+    active.set(peer,entry);
+    const current=()=>!closed && active.get(peer)===entry;
+    const stop=()=>current() && stopTyping(peer,entry);
+    async function ping() {
+      if (!current()) return;
+      if (guard && !await Promise.resolve().then(guard).catch(()=>false)) return stop();
+      if (!current()) return;
+      if (!prev || guard) void markPresence();
+      await bounded(async()=>{
+        try {
+          const chat=await client.getChatById?.(to);
+          if (!current()) return;
+          if (chat?.sendStateTyping) {
+            entry.chat=chat;
+            await chat.sendStateTyping();
+            return;
+          }
+        } catch {}
+        if (current()) await client.pupPage?.evaluate(chatId=>window.WWebJS.sendChatstate('typing',chatId),to);
+      });
+    }
+    if (guard) entry.timer=setInterval(ping,4000).unref();
+    await ping();
+    return stop;
+  }
   const on=(event,task)=>client.on(event,(...args)=>{
     if (!closed) Promise.resolve().then(()=>task(...args)).catch(()=>{ if (!closed) events.failure(); });
   });
@@ -81,6 +132,9 @@ export function webSession(client,events) {
     const wid=client.info?.wid;
     const jid=wid?._serialized || (wid?.user+'@'+wid?.server);
     const account=await numberOf(client,jid);
+
+    // Сразу уходим в оффлайн, чтобы аккаунт не висел «онлайн» круглосуточно.
+    await markPresence();
     if (!closed) await events.ready(account);
   });
   function receive(message,action) {
@@ -91,7 +145,13 @@ export function webSession(client,events) {
         if (sent.has(message.id?.id)) return;
       }
       const item=await webEvent(client,message,action);
-      if (item && !closed) await events.receive(item);
+      if (!item || closed) return;
+      if (!item.mine && action==='message') {
+        // Для LID телефон нужен для карточки, а статус уходит в исходный чат.
+        addresses.set(item.peer,message.from);
+        if (addresses.size>4096) addresses.delete(addresses.keys().next().value);
+      }
+      await events.receive(item);
     }).catch(()=>{ if (!closed) events.failure(); });
   }
   on('message_create',m=>receive(m,'message'));
@@ -106,6 +166,9 @@ export function webSession(client,events) {
     start:()=>client.initialize(),
     async close(logout=false) {
       closed=true;
+      for (const entry of active.values()) clearInterval(entry.timer);
+      active.clear();
+      await markPresence();
       const browser=client.pupBrowser;
       if (logout) await client.logout().catch(()=>{});
       await client.destroy().catch(()=>{});
@@ -116,7 +179,8 @@ export function webSession(client,events) {
     async send(peer,text) {
       const to=phone(peer) ? peer+'@c.us' : peer;
       if (closed || !direct(to)) throw new DbError('WhatsApp Web недоступен.');
-      const post=client.sendMessage(to,text,{linkPreview:false,sendSeen:false}).then(m=>{
+      const entry=active.get(peer);
+      const post=Promise.resolve().then(()=>client.sendMessage(to,text,{linkPreview:false,sendSeen:false})).then(m=>{
         const id=m?.id?.id;
         if (!id) throw new Error();
         sent.add(id);
@@ -128,7 +192,7 @@ export function webSession(client,events) {
       sending.add(bounded);
       try { return await bounded; }
       catch { throw new DbError('Нет подтверждения отправки. Проверьте чат WhatsApp на телефоне.'); }
-      finally { clearTimeout(timer); sending.delete(bounded); }
+      finally { clearTimeout(timer); sending.delete(bounded); if (entry===active.get(peer)) await stopTyping(peer); }
     },
     async download(id) {
       if (closed) throw new DbError('WhatsApp Web отключён.');
@@ -137,6 +201,7 @@ export function webSession(client,events) {
       const media=await message.downloadMedia();
       if (!media?.data || media.data.length>Math.ceil(MAX_MEDIA/3)*4) throw new DbError('Вложение недоступно или больше 16 МБ.');
       return Buffer.from(media.data,'base64');
-    }
+    },
+    typing, stopTyping
   };
 }

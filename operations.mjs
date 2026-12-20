@@ -3,7 +3,8 @@
 import { unsafeOffer, holdReason } from './dialogue.mjs';
 import { callbacks, clients, DbError, diagnostics, rules, save, secrets, state, leads, messages, questions, reminders } from './store.mjs';
 import { automation, inOrder, interruptReminder, modelHealth, ownerSays, processing, release, takeOver } from './core.mjs';
-import { askRecruiter, balanceCheck, modelReady, privateText } from './brain.mjs';
+import { defaultModel, hasKey, providers } from './models.mjs';
+import { askRecruiter, openCheck, balanceCheck, modelReady, privateText } from './brain.mjs';
 import { authorized, businessState, configureBusiness, routeProblem, waState, isWork, isWhatsApp } from './business.mjs';
 import { forgetWaiting } from './business-inbox.mjs';
 import { bot, released, verifyBusiness } from './telegram.mjs';
@@ -21,12 +22,14 @@ export function period(now,yesterday=false) {
 }
 
 export function serviceState() {
+  const m=defaultModel();
+  const checked=m.provider==='deepseek'?balanceCheck:openCheck.model===m.id?openCheck:{at:0,available:false};
   return {
     channel:businessState(), whatsapp:waState(), automation:state.automation, reports:state.reports,
     hold:state.mode==='hiring' && unsafeOffer(rules.all()),
     modelError:(modelHealth.failure>modelHealth.success && Date.now()-modelHealth.failure<30*MIN) ||
-      (!balanceCheck.available && balanceCheck.at>modelHealth.success),
-    modelChecked:Math.max(balanceCheck.available?balanceCheck.at:0,modelHealth.success),
+      (!checked.available && checked.at>modelHealth.success),
+    modelChecked:Math.max(checked.available?checked.at:0,modelHealth.success),
     online:bot.status==='on' && !bot.error && !!bot.lastPoll && Date.now()-bot.lastPoll<=2*MIN,
     at:state.dailyAt, zone:state.zone, lastWatch:state.lastWatch || 0,
   };
@@ -50,13 +53,15 @@ async function health(now,fromWatch=false) {
     if (!fromWatch && !state.automation) problems.push('Автоответы на паузе');
     if (issues[channel.status] && !onlyWhatsApp) problems.push(issues[channel.status]);
     if (wa.mode && !wa.online) problems.push('Нет связи с WhatsApp. Проверьте подключение в настройках.');
+    else if (wa.status==='demo') problems.push('Активен тест WhatsApp для одного номера. Рабочие ответы выключены.');
     else if (wa.mode && !wa.confirmed) problems.push(wa.status==='webhook'?'Подтвердите webhook WhatsApp в Meta.':'Подтвердите номер WhatsApp в CRM.');
     if (wa.lastFailure && now-wa.lastFailure<15*MIN && wa.lastFailure>wa.lastSent) problems.push('Ошибка обработки или отправки в WhatsApp за 15 минут');
     if (!rules.all().some(r=>r.kind==='vacancy' && !r.demo)) problems.push('Нет подтверждённой вакансии');
   }
   if (oldest && now-oldest>3*MIN) problems.push('Входящие ждут обработки больше трёх минут');
-  if (!secrets.deepseek) problems.push('Нет ключа DeepSeek');
-  else if (!await modelReady()) problems.push('Проверьте связь, ключ или баланс DeepSeek');
+  const m=defaultModel();
+  if (!hasKey(m)) problems.push('Нет ключа '+providers[m.provider]);
+  else if (!await modelReady()) problems.push(m.provider==='deepseek'?'Проверьте связь, ключ или баланс DeepSeek':'Проверьте OpenUncensored сообщением в чате обучения с выбранной моделью.');
   if (modelHealth.failure>modelHealth.success && now-modelHealth.failure<30*MIN) problems.push('Последний запрос рекрутёра к модели завершился ошибкой');
   return { ok:!problems.length, problems, queued, automation:state.automation, channel:channel.status, whatsapp:wa.status, lastPoll:bot.lastPoll };
 }
@@ -110,8 +115,8 @@ const scenarios=[
     check:({stop,followUp,reply})=>stop && !followUp && !reply.includes('?') ? '' : 'Нужно проверить остановку переписки' },
 ];
 async function examples() {
-  if (state.mode!=='hiring' || !secrets.deepseek || !rules.all().some(r=>r.kind==='vacancy' && !r.demo)) {
-    throw new DbError('Для проверки нужны режим найма, ключ DeepSeek и подтверждённая вакансия.');
+  if (state.mode!=='hiring' || !hasKey(defaultModel()) || !rules.all().some(r=>r.kind==='vacancy' && !r.demo)) {
+    throw new DbError('Для проверки нужны режим найма, ключ ИИ и подтверждённая вакансия.');
   }
   if (processing('test-examples')) throw new DbError('Проверка уже идёт.');
   return inOrder('test-examples',async()=>{

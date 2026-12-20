@@ -757,3 +757,18 @@ body:has(#threadDrawer[open],#threadEditor[open]) { overflow: hidden; }
 #stepWhatsApp > div,#stepWhatsApp .waPanel {grid-template-columns:minmax(0,1fr)}
 #stepWhatsApp .waForm p,#waInstructions,#waState {overflow-wrap:anywhere}
 #stepWhatsApp button {white-space:normal}
+
+.lessonControls { display: grid; grid-template-columns: minmax(0,1.75fr) minmax(115px,1fr); padding: 10px 16px; gap: 10px; border-bottom: 1px solid var(--line); }
+.lessonControls label, #modelSettings label { display: grid; gap: 4px; min-width: 0; color: var(--dim); font-size: 12px; font-weight: 550; }
+.lessonControls select, #modelSettings select { min-width: 0; width: 100%; text-overflow: ellipsis; padding: 7px 8px; height: 36px; font-size: 13px; color: var(--text); background-color: var(--soft); border-color: var(--line); }
+#modelSettings { align-items: end; }
+#modelSettings label { flex: 1 1 154px; }
+#modelSettings label:first-child { flex: 2 1 200px; }
+.modelCaption { font-size: 12px; line-height: 1.4; color: var(--dim); font-weight: 600; padding-bottom: 6px; }
+.pendingPhoto { display: block; max-width: 100%; max-height: 190px; border-radius: 10px; margin-bottom: 6px; }
+.readOnlyChat .lessonControls { display: none; }
+@media(max-width:600px) {
+  .lessonControls { padding: 6px 10px; gap: 6px; }
+  .lessonControls select { font-size: 12px; padding: 5px; }
+  #modelHint { font-size: 11px; }
+}

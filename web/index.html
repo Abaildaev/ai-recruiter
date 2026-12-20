@@ -90,8 +90,12 @@
             <button class="small push" id="interview">Расспроси меня</button>
             <button id="chatDetails" class="quiet" title="Настройки чата" aria-label="Настройки чата"></button>
           </div>
+          <div class="lessonControls">
+            <label>Модель обучения<select id="lessonModel"></select></label>
+            <label>Рассуждения<select id="lessonEffort"></select></label>
+          </div>
           <div class="log" id="feed" role="log" aria-label="История обучения"></div>
-          <div id="answering" role="status" hidden>DeepSeek готовит ответ…</div>
+          <div id="answering" role="status" hidden>Готовлю ответ…</div>
           <div id="archivedNote" class="mode" hidden>Чат в архиве<button id="restoreThis" type="button" class="small">Восстановить</button></div>
           <div class="mode" id="mode" hidden><span id="modeText"></span><button class="small" id="modeOff">Отмена</button></div>
           <div class="mode" id="mediaStatus" role="status" hidden><span id="mediaMessage"></span><button class="small" id="cancelMedia" type="button">Отменить</button></div>
@@ -107,7 +111,7 @@
             <button class="tool" type="button" id="mic" aria-label="Надиктовать сообщение" title="Надиктовать сообщение"></button>
             <button class="tool primary" type="submit" id="sendLesson" aria-label="Отправить" title="Отправить"></button>
           </form>
-          <p class="privacy dim">Вставьте фото через ⌘V или Ctrl+V. Файлы до 8 МБ, голос до 2 мин. Фото и голос обрабатывает DeepSeek.</p>
+          <p class="privacy dim" id="modelHint"></p>
         </section>
         <section id="outline" aria-label="Содержание базы знаний"></section>
         <section class="chat rehearsal" aria-label="Проверка">
@@ -152,11 +156,31 @@
       <h2 class="large">Подключения</h2>
       <section class="card steps">
         <div class="step" id="stepKey">
-          <div><h3>DeepSeek</h3><p class="dim">Думает и отвечает за бота.</p></div>
+          <div><h3>DeepSeek</h3><p class="dim">Оригинальная модель с поддержкой фото и голоса.</p></div>
           <div>
             <form class="off" data-action="key"><input name="key" type="password" placeholder="sk-…" autocomplete="off" aria-label="Ключ DeepSeek"><button class="primary">Подключить</button></form>
             <p class="dim off">Ключ создаётся на <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com/api_keys</a>.</p>
             <p class="on row"><span class="ok" id="spent"></span><button class="small push" data-do="forgetKey">Забыть ключ</button></p>
+          </div>
+        </div>
+        <div class="step" id="stepOpen">
+          <div><h3>OpenUncensored</h3><p class="dim">Один ключ для четырёх моделей.</p></div>
+          <div>
+            <form class="off" data-action="openKey"><input name="key" type="password" placeholder="ou-…" autocomplete="off" aria-label="Ключ OpenUncensored" required><button class="primary">Сохранить ключ</button></form>
+            <p class="dim off">Получите ключ на <a href="https://openuncensored.com/" target="_blank" rel="noopener">openuncensored.com</a>. CRM проверит его при первом сообщении.</p>
+            <p class="on row"><span id="openStatus"></span><button class="small push" data-do="forgetOpenKey">Забыть ключ</button></p>
+          </div>
+        </div>
+        <div class="step" id="stepModel">
+          <div><h3>Модель бота</h3><p class="dim">Для WhatsApp, Telegram и проверки в CRM. В чате обучения модель можно выбрать отдельно.</p></div>
+          <div>
+            <form data-action="modelSettings" id="modelSettings">
+              <label>Модель<select id="workModel" name="model"></select></label>
+              <label>Рассуждения<select id="workEffort" name="effort"></select></label>
+              <button class="primary">Сохранить</button>
+            </form>
+            <p class="dim" id="workHint"></p>
+            <p class="dim">При смене сервиса ИИ CRM заново запросит согласие в рабочих чатах найма. Автоматического переключения между сервисами нет.</p>
           </div>
         </div>
         <div class="step" id="stepBot">
@@ -176,7 +200,7 @@
             <p id="profileHint" class="dim"></p>
             <p id="profileLabel" hidden></p>
             <form id="profileForm" hidden>
-              <label for="profilePolicy" class="dim">Ссылка на условия обработки данных, срок хранения и передачу в DeepSeek</label>
+              <label for="profilePolicy" class="dim">Ссылка на условия обработки данных, срок хранения и передачу сервису ИИ</label>
               <input id="profilePolicy" type="url" autocomplete="off" placeholder="https://…" required maxlength="480">
               <button id="profileApprove" class="primary">Подтвердить аккаунт</button>
             </form>
@@ -221,13 +245,16 @@
               <div class="row"><button class="primary" id="waStart" type="button">Получить QR-код</button></div>
             </div>
             <form id="waApprove" class="waForm" hidden>
-              <label>Кому отвечать<select id="waScope"><option value="test">Только тестовому номеру</option><option value="all">Всем, кто напишет</option></select></label>
+              <label>Кому отвечать<select id="waScope"><option value="demo">Тест связи без ключа</option><option value="demoAI">Тест ИИ без обучения</option><option value="test">ИИ для одного номера</option><option value="all">Всем, кто напишет</option></select></label>
               <label id="waPilotField">Тестовый номер с кодом страны<input id="waPilot" type="tel" placeholder="+996 …" maxlength="25" autocomplete="off"></label>
-              <p class="dim">CRM запросит согласие кандидата в чате до передачи сообщений в DeepSeek. Ответить можно в течение 24 часов после последнего входящего сообщения.</p>
+              <p id="waDemoHint" class="dim">На 15 минут включится тестовый помощник. Введите второй номер и напишите с него «Привет» на подключённый WhatsApp. Работает без ключа и вакансий, даже при паузе автоответов. Рабочие ответы WhatsApp будут отключены до повторного подтверждения номера.</p>
+              <p id="waAIHint" class="dim">Используется модель из настроек бота. Напишите «Привет» со второго номера и подтвердите согласие. Тест длится 15 минут, до 8 ответов за счёт вашего ключа. Вакансии и история не используются. Рабочие ответы WhatsApp останутся отключёнными до подтверждения номера.</p>
+              <p id="waRealHint" class="dim">CRM запросит согласие кандидата в чате до передачи сообщений выбранному сервису ИИ. Ответить можно в течение 24 часов после последнего входящего сообщения.</p>
               <button class="primary" id="waConfirm">Подтвердить номер</button>
             </form>
             <p class="dim" id="waNext" hidden></p>
             <div class="row" id="waControls" hidden>
+              <button class="small" id="waEndDemo" type="button" hidden>Завершить тест</button>
               <button class="small" id="waRetry" type="button">Проверить связь</button>
               <button class="small" id="waForget" type="button">Отключить WhatsApp</button>
             </div>
@@ -278,7 +305,7 @@
               <button id="serviceHealth" class="small">Проверить сервис</button>
               <button id="serviceQuality" class="small">Качество ответов</button>
               <button id="serviceReport" class="small">Итоги за сегодня</button>
-              <button id="serviceExamples" class="small">Тест с DeepSeek</button>
+              <button id="serviceExamples" class="small">Тест с ИИ</button>
             </div>
             <div id="serviceResult" role="status" hidden></div>
           </div>
@@ -295,7 +322,7 @@
           <div><div class="pick" id="modes" role="group" aria-label="Режим"></div></div>
         </div>
         <div class="step">
-          <div><h3>Фото и время</h3><p class="dim">Голосовые до двух минут и фото бот понимает: для этого они уходят в DeepSeek. Первым он пишет только днём.</p></div>
+          <div><h3>Фото и время</h3><p class="dim">Голосовые до двух минут принимает оригинальный DeepSeek. Фото доступны в обеих моделях DeepSeek. Первым он пишет только днём.</p></div>
           <form data-action="settings" id="settings">
             <label class="check"><input type="checkbox" class="switch" name="photos"> Бот смотрит присланные фото</label>
             <div class="fields">

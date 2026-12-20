@@ -15,7 +15,8 @@ const store = await import('./store.mjs');
 lockDataDirectory(store.DIR);
 const {advertLink}=await import('./business.mjs');
 const { clients, leads, messages, questions, rules, save, saveSecrets, secrets, stages, state, t, users } = store;
-const { asks, checkKey, cleanSteps, copyOut, hear, VOICE_BYTES, currency, ModelError, PLAN_MAX } = await import('./brain.mjs');
+const { models, efforts, providers, defaultModel, currentModel, selectModel, hasKey, withModel }=await import('./models.mjs');
+const { asks, openCheck, checkKey, cleanSteps, copyOut, hear, VOICE_BYTES, currency, ModelError, PLAN_MAX } = await import('./brain.mjs');
 const { ALL_KINDS, MODES } = await import('./mode.mjs');
 const auth = await import('./auth.mjs');
 const { demoDrivers, demoPeople } = await import('./demo.mjs');
@@ -32,6 +33,7 @@ const FILES = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/
 for (const [file, source] of Object.entries({
   'service.mjs': 'service.mjs',
   'whatsapp.mjs': 'whatsapp.mjs',
+  'model-controls.mjs': 'model-controls.mjs',
   'materials.mjs': 'materials.mjs',
   'conversations.mjs': 'conversations.mjs',
   'fflate.mjs': '../node_modules/fflate/esm/browser.js',
@@ -102,7 +104,9 @@ async function view(me, requestedChat, knownHistory) {
     sources:state.sources.map(s=>({ ...s,link:advertLink(s.code,bot.username),linkUk:state.mode==='hiring'?advertLink(s.code,bot.username,'uk'):'',
       ...(showWhatsApp?{wa:advertLink(s.code,'','ru',true),waUk:advertLink(s.code,'','uk',true)}:{}) })),
     rules: rules.all(), own: Object.keys(store.M().kinds), test, feed: me.role === 'tool' ? feed.filter((m) => !m.client && !m.personal) : feed,
-    users: staff, roles: auth.ROLES, spent: state.spent || 0, hasKey: Boolean(secrets.deepseek), site: siteUrl(),
+    users: staff, roles: auth.ROLES, spent: state.spent || 0, hasKey:hasKey(defaultModel()), site: siteUrl(),
+    models,efforts,providers,model:defaultModel().id,effort:defaultModel().effort,
+    hasDeepseek:!!secrets.deepseek,hasOpen:!!secrets.openuncensored,openVerified:openCheck.available,
     settings: { remind: state.remind, nudges: state.nudges, dayFrom: state.dayFrom, dayTo: state.dayTo, zone: state.zone, currency: state.currency, photos: state.photos },
     service: { ...serviceState(), callbacks: state.mode==='hiring' ? (await store.callbacks.due()).length : 0 }, db: store.dbStatus(), bot: { ...bot, saved: Boolean(secrets.telegram) },
     owner: state.owner?.name || (state.owner ? 'подключён' : ''),
@@ -143,6 +147,7 @@ const setup = {
   async key({ key }) {
     const clean = need(key, 'Вставьте ключ.');
     if (!/^[\x21-\x7e]+$/.test(clean)) throw new UserError('В ключе лишние символы. Скопируйте его ещё раз.');
+    if (clean.startsWith('ou-')) throw new UserError('Этот ключ нужно вводить в разделе OpenUncensored.');
     await checkKey(clean);
     secrets.deepseek = clean;
     store.keepOut('deepseek', false);
@@ -166,10 +171,11 @@ const setup = {
   },
 
   async teach({ text = '', material, image }, me) {
-    if (!secrets.deepseek) throw new ModelError('nokey');
+    if (!hasKey()) throw new ModelError('nokey');
     if (String(text).length > 20000) throw new UserError('Отправьте текст частями до 20 000 символов.');
     if (image !== undefined) {
       if (me.role !== 'owner') throw new UserError('Фото в обучении доступны только владельцу.');
+      if (!currentModel().vision) throw new UserError('Для фото выберите DeepSeek. Остальные модели принимают только текст.');
       lessonPhoto(image);
       return core.reviewMaterial(String(text ?? '').trim(), 'web', image);
     }
@@ -183,7 +189,7 @@ const setup = {
     if (!wrong?.client.startsWith('test-')) throw new UserError('Исправить можно ответ из проверки.');
     await core.fixAnswer(wrong.id, need(text, 'Напишите, как надо.'), 'web');
   },
-  async test({ text }) { if (!secrets.deepseek) throw new ModelError('nokey'); await core.clientMessage(TEST, need(text, 'Напишите сообщение.')); },
+  async test({ text }) { if (!hasKey()) throw new ModelError('nokey'); await core.clientMessage(TEST, need(text, 'Напишите сообщение.')); },
   async resetTest() { await clients.remove(TEST); },
   async removeDemo() { await rules.removeDemo(); await store.demo.clear(); },
 
@@ -279,6 +285,26 @@ const work = {
 };
 
 const owner = {
+  openKey({key}) {
+    const clean=need(key,'Вставьте ключ OpenUncensored.');
+    if (!/^ou-[a-zA-Z0-9_.~-]{10,490}$/.test(clean)) throw new UserError('Проверьте ключ OpenUncensored. Он начинается с ou-.');
+    secrets.openuncensored=clean;
+    saveSecrets();
+    Object.assign(openCheck,{at:0,available:false,model:''});
+  },
+  forgetOpenKey() {
+    delete secrets.openuncensored;
+    saveSecrets();
+    Object.assign(openCheck,{at:0,available:false,model:''});
+  },
+  modelSettings({model,effort}) {
+    const selected=selectModel({model,effort});
+    if (!hasKey(selected)) throw new UserError('Сначала добавьте ключ '+providers[selected.provider]+'.');
+    if (core.busy() || hasPending() || whatsapp.hasPending()) throw new UserError('Дождитесь завершения текущего ответа.');
+    secrets.llm={model:selected.id,effort:selected.effort};
+    saveSecrets();
+    Object.assign(core.modelHealth,{failure:0,success:0,code:''});
+  },
   async hermesAccess({on}) {
     if (typeof on!=='boolean') throw new UserError('Выберите доступ Hermes.');
     await store.atomic(async()=>{ state.hermesReview=on; await save(); });
@@ -436,7 +462,8 @@ async function route(req, res) {
     const tag = data.toString('ascii', 0, 4), sub = data.toString('ascii', 8, 12);
     const format = tag === 'RIFF' && sub === 'WAVE' ? 'audio/wav' : tag === 'OggS' ? 'audio/ogg' : photoType(data);
     if (format !== type) throw new UserError('Содержимое файла не соответствует его формату.');
-    const text = type.startsWith('audio/') ? await hear(data, type) : await copyOut(data, type);
+    const model=new URL(req.url,'http://localhost').searchParams.get('model') || undefined;
+    const text = await withModel({model},()=>type.startsWith('audio/') ? hear(data, type) : copyOut(data, type));
     return sendJson(res, 200, { text: need(text, 'Не удалось распознать текст.', 20000) });
   }
   if (req.method === 'GET' && name === 'file' && me.role !== 'tool') {
@@ -463,7 +490,8 @@ async function route(req, res) {
   if (body?.expectedMode && body.expectedMode !== state.mode) throw new UserError('Режим изменился. Обновите страницу.');
   const chat = body.chatId ?? 'main';
   if (typeof chat !== 'string' || chat.length > 64 || (me.role !== 'owner' && chat !== 'main')) throw new UserError('Чат недоступен.');
-  const act = () => allowed[name](body, me);
+  const execute = () => allowed[name](body, me);
+  const act = me.role==='owner' && ['teach','fix','test'].includes(name) ? ()=>withModel(body,execute) : execute;
   const result = ['teach','decide','fix','history'].includes(name)
     ? await store.trainingChats.run(me.id,chat,act,{ writable: name !== 'history' })
     : await act();

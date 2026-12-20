@@ -8,7 +8,7 @@ export function describe(s) {
   return [
     ['Telegram',accountLabels[b.status], b.username && '@'+b.username, b.suffix && 'ID …'+b.suffix, b.code && 'код '+b.code].filter(Boolean).join(' · '),
     ...(w?.mode ? [['WhatsApp',w.mode==='web'?'QR':'Cloud API',
-      w.active?(w.pilot?'тестовый режим':'подключён'):w.status==='paused'?'автоответы на паузе':'проверьте подключение в CRM'].join(' · ')] : []),
+      w.status==='demo'?'тест связи без обучения':w.active?(w.pilot?'тестовый режим':'подключён'):w.status==='paused'?'автоответы на паузе':'проверьте подключение в CRM'].join(' · ')] : []),
     s.automation ? 'Автоответы разрешены' : 'Автоответы на паузе',
     s.reports ? 'Сводка за вчера в '+s.at+' · '+s.zone : 'Сводки выключены',
     s.lastWatch ? 'Последняя проверка Hermes — '+new Date(s.lastWatch).toLocaleString('ru',{timeZone:s.zone}) : 'Проверок от Hermes пока нет',

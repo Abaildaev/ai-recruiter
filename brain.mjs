@@ -1,4 +1,4 @@
-// Всё, что касается модели: запросы к DeepSeek, роли и проверка цен.
+// Всё, что касается модели: запросы к провайдерам, роли и проверка цен.
 import { countModelCall, feed, M, rules, saveSoon, secrets, stages, state } from './store.mjs';
 import { ALL_KINDS } from './mode.mjs';
 import { chatLanguage,language,holdUA,conversationGuide, continueChat, holdMessage, holdReason, preferences, replyIssue, unsafeOffer } from './dialogue.mjs';
@@ -8,7 +8,9 @@ import { after } from './web/words.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const BASE = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
-const MODEL = 'deepseek-flash';
+import { currentModel, defaultModel, hasKey, reasoning, recordAnswer, providers } from './models.mjs';
+const OPEN_BASE='https://api.openuncensored.com/v1';
+export const openCheck={at:0,available:false,model:''};
 const PRICE = { hit: 0.003, miss: 0.15, out: 0.6 }; // $ за 1 млн токенов вне часа пик
 const HOUR_OF_VOICE = 0.058; // $ за час голосовых
 
@@ -20,17 +22,25 @@ const ERRORS = {
   nokey: 'Сначала введите ключ DeepSeek на странице настройки.',
   long: 'Слишком длинное сообщение за один раз. Пришлите частями.',
   format: 'DeepSeek ответил непонятно. Попробуйте ещё раз.',
+  photo: 'Фото принимает только DeepSeek. Выберите одну из моделей DeepSeek.',
   voice: 'Не получилось разобрать голосовое. Напишите, пожалуйста, текстом.',
   network: 'Не получилось связаться с DeepSeek.',
   cancelled: 'Обработка остановлена при смене управления чатом.',
 };
 export class ModelError extends Error {
-  constructor(code) { super(ERRORS[code] || `DeepSeek ответил ошибкой ${code}.`); this.code = code; }
+  constructor(code,model=currentModel()) {
+    const ou=model.provider==='openuncensored';
+    const detail=code==='photo'?ERRORS.photo:ou && code===402?'Проверьте баланс OpenUncensored.':
+      ou && code===400?'OpenUncensored отклонил запрос. Попробуйте уровень «Авто» или другую модель.':
+      ERRORS[code]?.replace('DeepSeek',providers[model.provider]);
+    super(detail || `${providers[model.provider]} ответил ошибкой ${code}.`);
+    this.code = code;
+  }
 }
 
 // Единая проверка перед каждой попыткой, включая повторы после сетевой
 // ошибки, повторное составление ответа и распознавание вложений.
-async function beforeAttempt(attempt, access, timeout) {
+async function beforeAttempt(attempt, access, timeout, model=currentModel()) {
   const signal=access?.signal;
   if (attempt) {
     try { await delay(700 * 2 ** attempt, undefined, {signal}); }
@@ -39,7 +49,7 @@ async function beforeAttempt(attempt, access, timeout) {
   if (signal?.aborted) throw new ModelError('cancelled');
   if (!await countModelCall()) throw new ModelError('quota');
   if (access && (!await access.current() || signal.aborted)) throw new ModelError('cancelled');
-  if (!secrets.deepseek) throw new ModelError('nokey');
+  if (!hasKey(model)) throw new ModelError('nokey',model);
   const limit=AbortSignal.timeout(timeout);
   return signal ? AbortSignal.any([signal,limit]) : limit;
 }
@@ -47,16 +57,19 @@ async function beforeAttempt(attempt, access, timeout) {
 // Состояние последней проверки. Не сохраняем ключ или ответ провайдера в статусе.
 export const balanceCheck = {at:0,available:false};
 export async function checkKey(key) {
+  const direct={provider:'deepseek'};
   const res = await fetch(`${BASE}/user/balance`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20000) })
-    .catch(() => { throw new ModelError('network'); });
-  if (!res.ok) throw new ModelError(res.status);
+    .catch(() => { throw new ModelError('network',direct); });
+  if (!res.ok) throw new ModelError(res.status,direct);
   const available=(await res.json().catch(()=>null))?.is_available;
-  if (typeof available!=='boolean') throw new ModelError('format');
+  if (typeof available!=='boolean') throw new ModelError('format',direct);
   Object.assign(balanceCheck,{at:Date.now(),available});
 }
 
 // Работает ли DeepSeek и есть ли деньги на балансе. Проверка бесплатная.
 export async function modelReady() {
+  const m=defaultModel();
+  if (m.provider==='openuncensored') return hasKey(m) && openCheck.model===m.id && openCheck.available;
   if (!secrets.deepseek) return false;
   const key=secrets.deepseek;
   const res=await fetch(`${BASE}/user/balance`, {headers:{Authorization:`Bearer ${key}`},signal:AbortSignal.timeout(20000)}).catch(()=>null);
@@ -83,20 +96,27 @@ export function parseJson(text) {
 }
 
 async function callJson(messages, maxTokens, careful = false, access) {
-  if (!secrets.deepseek) throw new ModelError('nokey');
+  const model=currentModel(), ou=model.provider==='openuncensored';
+  if (!hasKey(model)) throw new ModelError('nokey',model);
+  if (!model.vision && messages.some(m=>Array.isArray(m.content) && m.content.some(x=>x.type==='image_url'))) {
+    throw new ModelError('photo',model);
+  }
+  const {effort,body}=reasoning(model,careful);
+  const key=secrets[model.provider];
+  const budget=['high','max'].includes(effort)?Math.max(maxTokens,effort==='max'?16000:8000):maxTokens;
   let problem = 'format';
   const began = Date.now();
   for (let attempt = 0; attempt < 3; attempt++) {
     if (Date.now() - began > 100000) break; // человек ждёт ответа: после двух долгих попыток честно говорим, что не вышло
     let res, data;
-    const signal=await beforeAttempt(attempt,access,Math.max(60, Math.ceil(maxTokens / 90)) * 1000);
+    const signal=await beforeAttempt(attempt,access,Math.max(60, Math.ceil(budget / 90)) * 1000,model);
+    if (key!==secrets[model.provider] || (access && defaultModel().id!==model.id)) throw new ModelError('cancelled');
     try {
-      res = await fetch(`${BASE}/chat/completions`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${secrets.deepseek}`, 'Content-Type': 'application/json' },
+      res = await fetch(`${ou?OPEN_BASE:BASE}/chat/completions`, {
+        method: 'POST', redirect:'error',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: MODEL, messages, max_tokens: maxTokens,
-          thinking: { type: careful ? 'enabled' : 'disabled' }, ...(careful ? { reasoning_effort: 'low' } : {}),
+          model:model.id, messages, max_tokens:budget, ...body,
           response_format: { type: 'json_object' },
         }),
         signal,
@@ -108,15 +128,18 @@ async function callJson(messages, maxTokens, careful = false, access) {
     }
     if (access?.signal.aborted) throw new ModelError('cancelled');
     if (res.status === 429 || res.status >= 500) { problem = res.status; continue; }
-    if (!res.ok) throw new ModelError(res.status);
-    addCost(data.usage);
+    if (ou && key===secrets.openuncensored && (res.ok || [401,402,403].includes(res.status))) {
+      Object.assign(openCheck,{model:model.id,at:Date.now(),available:res.ok});
+    }
+    if (!res.ok) throw new ModelError(res.status,model);
+    if (!ou) addCost(data.usage);
     const choice = data.choices?.[0];
     if (choice?.finish_reason === 'length') throw new ModelError('long');
     const parsed = parseJson(choice?.message?.content || '');
-    if (parsed) return parsed;
+    if (parsed) { recordAnswer(model,effort); return parsed; }
     problem = 'format';
   }
-  throw new ModelError(problem);
+  throw new ModelError(problem,model);
 }
 
 // ---------- Голос и фото ----------
@@ -124,6 +147,7 @@ async function callJson(messages, maxTokens, careful = false, access) {
 // Голосовое → текст. Telegram присылает Ogg Opus, его DeepSeek принимает без переделки. До 2 минут и 8 МБ.
 export const VOICE_SECONDS = 120, VOICE_BYTES = 8 * 1024 * 1024;
 export async function hear(audio, type = 'audio/ogg', access) {
+  if (!currentModel().voice) throw new ModelError('voice');
   if (!secrets.deepseek) throw new ModelError('nokey');
   let problem = 'voice';
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -168,6 +192,15 @@ export function privateText(text) {
   return hideDocuments(text)
     .replace(PHONE, (n) => isSums(n) ? n : '(телефон скрыт)')
     .replace(/(?<![\d$€₽₸])\+?\d[\d ()-]{7,20}\d(?!\d)/g, (n) => (n.replace(/\D/g, '').length < 9 || isSums(n)) ? n : '(номер скрыт)');
+}
+// Проверка связи до обучения. Модель получает только один тестовый вопрос.
+export async function demoReply(text,access) {
+  const result=await callJson([
+    {role:'system',content:'Ты тестовый помощник WhatsApp. Отвечай коротко и дружелюбно на общие вопросы на языке собеседника. У тебя нет доступа к вакансиям, компании, инструментам или записям CRM. Не запрашивай личные данные и не придумывай условия работы. Верни JSON с единственным полем reply, до 500 символов.'},
+    {role:'user',content:privateText(text).slice(0,1500)}
+  ],1200,false,access);
+  if (typeof result.reply!=='string' || !result.reply.trim()) throw new ModelError('format');
+  return result.reply.trim().slice(0,500);
 }
 const withPhoto = (url, text) => ({ role: 'user', content: [
   { type: 'text', text: text || 'Фото без подписи.' },
@@ -1219,7 +1252,7 @@ async function conversationHistory(text, current, includeMaterials, useLastPhoto
 }
 
 export async function askTeacher(text, { context = '', pending = '', current, includeMaterials = false, image } = {}) {
-  const recent = await conversationHistory(text,current,includeMaterials,includeMaterials && !context && !image);
+  const recent = await conversationHistory(text,current,includeMaterials,includeMaterials && !context && !image && currentModel().vision);
   const missing = hiring() ? gaps([pending]).map((g) => g.name) : [];
   const notes = [`Сейчас ${dateText(Date.now())}.`, privateText(context), missing.length && `Кандидаты об этом часто спрашивают, а в записях этого нет: ${missing.join('; ')}. В расспросе, когда основное записано, пройди это по два-три сразу и только потом говори, что всё собрано. Вне расспроса об этом не напоминай.`, pending && `Ждёт подтверждения, в записях этого ещё нет:\n${pending}`].filter(Boolean).join('\n\n');
   const messages = [

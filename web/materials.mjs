@@ -99,7 +99,7 @@ async function wav(buffer) {
   } finally { await ctx.close(); }
 }
 
-async function extract(file, signal) {
+async function extract(file, signal, model) {
   const ext = file.name?.split('.').at(-1).toLowerCase();
   if (['txt','md','csv'].includes(ext)) return file.text();
   if (['docx','xlsx'].includes(ext)) return office(await file.arrayBuffer(), ext);
@@ -107,13 +107,13 @@ async function extract(file, signal) {
   let body = file;
   if (file.type.startsWith('audio/') || ['ogg','wav','m4a','mp3','webm'].includes(ext)) body = await wav(await file.arrayBuffer());
   else throw Error('Формат не поддерживается. Используйте TXT, DOCX, XLSX, PDF с текстом или фото.');
-  const response = await fetch('/api/material', { method: 'POST', body, signal });
+  const response = await fetch('/api/material?model='+encodeURIComponent(model), { method: 'POST', body, signal });
   const result = await response.json();
   if (!response.ok) throw Error(result.error || 'Не удалось распознать вложение.');
   return result.text;
 }
 
-export function materials($, setDraft, hasKey, setPhoto) {
+export function materials($, setDraft, hasKey, setPhoto, choice) {
   let recorder, timer, request, cancelled, version = 0, busy = false;
   const mic = $('mic'), input = $('attachment'), add = $('attach'), status = $('mediaStatus');
   function note(text = '', problem = false) {
@@ -124,7 +124,7 @@ export function materials($, setDraft, hasKey, setPhoto) {
     $('cancelMedia').hidden = !text;
     $('cancelMedia').textContent = busy ? 'Отменить' : 'Закрыть';
     add.disabled = busy;
-    mic.disabled = !hasKey() || busy && !recorder;
+    mic.disabled = !choice()?.voice || !hasKey() || busy && !recorder;
     mic.classList.toggle('recording', Boolean(recorder));
     mic.setAttribute('aria-label', recorder ? 'Завершить запись' : 'Надиктовать сообщение');
     mic.title = mic.getAttribute('aria-label');
@@ -144,7 +144,7 @@ export function materials($, setDraft, hasKey, setPhoto) {
         note();
         return;
       }
-      const result = (await extract(file, request.signal)).trim();
+      const result = (await extract(file, request.signal, choice()?.id)).trim();
       if (version !== task) return;
       if (!result) throw Error('Текста нет. Если это скан, прикрепите снимок страницы.');
       busy = false;
@@ -158,7 +158,10 @@ export function materials($, setDraft, hasKey, setPhoto) {
   }
   function attach(file) {
     if (!file || busy || add.disabled || add.hidden || $('lesson').readOnly) return;
-    if (!hasKey() && (isPhoto(file) || file.type.startsWith('audio/'))) return note('Для распознавания нужен ключ DeepSeek.', true);
+    const audio=file.type.startsWith('audio/') || /\.(ogg|wav|m4a|mp3|webm)$/i.test(file.name);
+    if (audio && !choice()?.voice) return note('Для голоса выберите оригинальный DeepSeek.',true);
+    if (isPhoto(file) && !choice()?.vision) return note('Для фото выберите DeepSeek.',true);
+    if (!hasKey() && (isPhoto(file) || audio)) return note('Сначала введите ключ выбранной модели в настройках.',true);
     receive(file);
   }
   add.onclick = () => input.click();

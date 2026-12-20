@@ -1,0 +1,65 @@
+const $=id=>document.getElementById(id);
+export const modelById=(s,id)=>s?.models.find(m=>m.id===id);
+export const selected=s=>modelById(s,$('lessonModel').value) || modelById(s,s?.model);
+export const keyPresent=(s,m=selected(s))=>m?.provider==='deepseek'?s?.hasDeepseek:s?.hasOpen;
+export const keyPanel=m=>m.provider==='deepseek'?'stepKey':'stepOpen';
+export function signature(s,info) {
+  const m=modelById(s,info?.model);
+  if (!m) return '';
+  const label=s.efforts[info.effort] || 'Авто';
+  const reasoning=info.effort==='off'?label:(m.voice?'Уровень · ':'Запрошен уровень · ')+label;
+  return m.label+' · '+reasoning;
+}
+
+function fill(model,effort,s,pick) {
+  const m=modelById(s,pick.model) || modelById(s,s.model);
+  if (!model.options.length) {
+    for (const [id,label] of Object.entries(s.providers)) {
+      const group=document.createElement('optgroup');
+      group.label=label;
+      for (const item of s.models.filter(m=>m.provider===id)) group.append(new Option(item.label,item.id));
+      model.append(group);
+    }
+  }
+  model.value=m.id;
+  if (effort.dataset.model!==m.id) {
+    effort.replaceChildren(...m.levels.map(key=>new Option(s.efforts[key],key)));
+    effort.dataset.model=m.id;
+  }
+  effort.value=m.levels.includes(pick.effort)?pick.effort:'auto';
+  const caps=m.voice?'Фото и голос до 2 мин.':m.vision?'Фото и текст.':'Только текст.';
+  const hint=m.voice?'':' Уровень применяется, если его поддерживает модель.';
+  return s.providers[m.provider]+' · '+caps+hint;
+}
+
+export function modelControls(state,redraw) {
+  const model=$('lessonModel'), effort=$('lessonEffort'), work=$('workModel'), level=$('workEffort');
+  const context=s=>['lesson',s.me.id,s.mode,s.chatId].join('.');
+  const pick=()=>({model:model.value,effort:effort.value});
+  function change() {
+    const s=state();
+    fill(model,effort,s,pick());
+    try { sessionStorage.setItem(context(s),JSON.stringify(pick())); } catch {}
+    redraw(s);
+  }
+  model.onchange=effort.onchange=change;
+  function workHint(s,settings) {
+    $('workHint').textContent=fill(work,level,s,settings);
+    if (!keyPresent(s,modelById(s,work.value))) $('workHint').textContent+=' Сначала добавьте ключ.';
+  }
+  work.onchange=level.onchange=()=>workHint(state(),{model:work.value,effort:level.value});
+  let saved='';
+  return {
+    pick,
+    draw(s) {
+      const revision=[s.me.id,s.model,s.effort].join('/');
+      workHint(s,revision!==saved?s:{model:work.value,effort:level.value});
+      saved=revision;
+      $('openStatus').textContent=s.openVerified?'Ключ проверен':'Ключ сохранён. Проверка при первом сообщении.';
+      let choice;
+      try { choice=JSON.parse(sessionStorage.getItem(context(s))); } catch {}
+      const hint=fill(model,effort,s,choice || s);
+      $('modelHint').textContent=hint+(selected(s).vision?' Вставка фото через ⌘V или Ctrl+V.':'')+' Файлы до 8 МБ.';
+    }
+  };
+}

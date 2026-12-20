@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
+import { writeFile, copyFile, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,7 +35,14 @@ test('Фото в обучении передаётся модели вмест�
   const model = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    calls.push(JSON.parse(Buffer.concat(chunks)));
+    const body=JSON.parse(Buffer.concat(chunks));
+    calls.push(body);
+    const direct=body.model==='deepseek-flash';
+    const key=direct?'offline-fixture':'ou-offline-fixture';
+    if (req.url!==(direct?'/chat/completions':'/v1/chat/completions') || req.headers.authorization!=='Bearer '+key) {
+      res.writeHead(401);
+      return res.end();
+    }
     const reply = { reply: 'На фото видна точка.', changes: [{ op: 'delete', id: 1 }] };
     res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }));
   }).listen(0,'127.0.0.1');
@@ -47,7 +54,16 @@ test('Фото в обучении передаётся модели вмест�
   await new Promise(resolve => sock.close(resolve));
   const env = { HOME: cwd, PORT: String(port), SELLER_DATA: join(cwd, 'data'), DEEPSEEK_API_KEY: 'offline-fixture',
     DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + model.address().port };
-  const child = spawn(process.execPath, ['server.mjs'], { cwd, env, stdio: 'ignore' });
+  // Запросы обоих провайдеров замыкаются на локальном стенде. Чужой адрес не разрешается.
+  await writeFile(join(cwd,'offline.mjs'),[
+    'const send=globalThis.fetch;',
+    'globalThis.fetch=(url,init)=>{',
+    "  const local=String(url).replace('https://api.openuncensored.com/',process.env.DEEPSEEK_BASE_URL+'/');",
+    "  if (!local.startsWith(process.env.DEEPSEEK_BASE_URL+'/')) throw Error('Нет сети');",
+    '  return send(local,init);',
+    '};',
+  ].join('\n'));
+  const child = spawn(process.execPath, ['--import','./offline.mjs','server.mjs'], { cwd, env, stdio: 'ignore' });
   const closed = once(child, 'close');
   t.after(async () => { child.kill('SIGTERM'); await closed; });
   const api = (action, auth = {}, data) => fetch(base + '/api/' + action, {
@@ -117,6 +133,49 @@ test('Фото в обучении передаётся модели вмест�
   await teach({ text:'Продолжим' });
   assert.deepEqual(userPhotos(calls.at(-1)), []);
 
+  await t.test('Владелец видит пять моделей, каждый ключ идёт только своему сервису',async()=>{
+    assert.equal(result.models.length,5);
+    const model='kimi-k3.1-pro-uncensored';
+    assert.equal((await api('openKey',manager,{key:'ou-offline-fixture'})).status,403);
+    assert.equal((await api('openKey',cli,{key:'ou-offline-fixture'})).status,403);
+    assert.equal((await api('openKey',owner,{key:'sk-offline-fixture'})).status,400);
+    assert.equal((await api('modelSettings',owner,{model,effort:'high'})).status,400);
+    const prior=calls.length;
+    for (const data of [{model:'other'},{model,effort:'unsafe'},{model,effort:'off'},{model}]) {
+      assert.equal((await api('teach',owner,{chatId,text:'Вопрос',...data})).status,400);
+    }
+    const settings=await request('openKey',{key:'ou-offline-fixture'});
+    assert.ok(!JSON.stringify(settings).includes('offline-fixture'));
+    assert.equal((await api('teach',owner,{chatId,model,image:png})).status,400);
+    assert.equal(calls.length,prior);
+    for (const [i,m] of settings.models.entries()) {
+      const effort=['low','high','max','auto','max'][i];
+      const turn='test-turn-'+i;
+      const data=await teach({text:'Помоги разобрать условия',model:m.id,effort,turn,...(i===0?{image:png}:{})});
+      const body=calls.at(-1);
+      assert.equal(body.model,m.id);
+      assert.equal(body.reasoning_effort,effort==='auto'?undefined:effort);
+      assert.equal(body.thinking?.type,m.provider==='deepseek'?'enabled':undefined);
+      assert.equal(userPhotos(body).length,i===0?1:0);
+      assert.equal(data.model,'deepseek-flash');
+      assert.deepEqual(data.feed.at(-1).inference,{model:m.id,effort,turn});
+      assert.deepEqual(data.feed.at(-2).inference,{turn});
+      assert.ok(!JSON.stringify(data).includes('offline-fixture'));
+    }
+    await request('modelSettings',{model,effort:'low'});
+    const parallel=await Promise.all([teach({text:'Первый вопрос'}),request('teach',{text:'Второй вопрос',model:'deepseek-flash',effort:'off'})]);
+    assert.equal(parallel[0].feed.at(-1).inference.model,model);
+    assert.equal(parallel[1].feed.at(-1).inference.model,'deepseek-flash');
+    await request('openKey',{key:'ou-different-fixture'});
+    const n=calls.length;
+    const failed=await teach({text:'Проверить ключ'});
+    assert.equal(calls.length,n+1);
+    assert.equal(calls.at(-1).model,model);
+    assert.match(failed.feed.at(-1).text,/OpenUncensored/);
+    assert.equal(failed.feed.at(-1).inference.model,undefined);
+    await request('modelSettings',{model:'deepseek-flash',effort:'auto'});
+    await request('forgetOpenKey',{});
+  });
   await request('chatEdit', { id: chatId, archived: true });
   assert.equal((await api('teach',owner,{chatId,image:png})).status,400);
   assert.equal((await api(scoped,owner)).status,200);

@@ -2,7 +2,8 @@ import { unsafeOffer, holdReason } from './dialogue.mjs';
 // Привязывается ровно один рабочий профиль. Telegram и CRM проверяют право
 // ответа независимо. Неизвестному подключению никогда не выдаём доступ автоматически.
 import { createHash, randomBytes } from 'node:crypto';
-import { DbError, rules, save, secrets, state } from './store.mjs';
+import { defaultModel, hasKey, providers } from './models.mjs';
+import { DbError, rules, save, state } from './store.mjs';
 
 const DAY = 86_400_000;
 const fingerprint = value => createHash('sha256').update(value).digest('hex').slice(0,24);
@@ -18,9 +19,9 @@ export function waState() {
   if (!w) return {status:'off',active:false};
   const live=waLive.id===w.id, online=waOnline();
   const status=!online ? (live ? waLive.status : 'offline') :
-    w.mode==='cloud' && !w.hooked ? 'webhook' : !w.confirmed ? 'pending' :
+    w.mode==='cloud' && !w.hooked ? 'webhook' : w.demoUntil>Date.now() && !w.confirmed && w.pilot && state.mode==='hiring' ? 'demo' : !w.confirmed ? 'pending' :
     !state.automation || state.mode!=='hiring' ? 'paused' : 'active';
-  return {mode:w.mode,status,online,active:status==='active',confirmed:w.confirmed,
+  return {mode:w.mode,status,online,active:status==='active',confirmed:w.confirmed,demoUntil:w.demoUntil || 0,demoAI:!!w.demoAI,
     error:live ? waLive.error : '', lastIn:live ? waLive.lastIn : 0, lastSent:live ? waLive.lastSent : 0,
     lastFailure:live ? waLive.lastFailure : 0, pilot:!!w.pilot, suffix:w.account?.slice(-4)};
 }
@@ -64,15 +65,15 @@ export function businessState() {
 const WHATSAPP_NOTICE = 'whatsapp:notice:v1';
 export function checkedPolicy(policy, {allowInline=false}={}) {
   if (state.mode!=='hiring') throw new DbError('Выберите режим набора сотрудников.');
-  if (!secrets.deepseek || !rules.all().some(r=>r.kind==='vacancy' && !r.demo)) {
-    throw new DbError('Подключите DeepSeek и добавьте подтверждённую вакансию.');
+  if (!hasKey(defaultModel()) || !rules.all().some(r=>r.kind==='vacancy' && !r.demo)) {
+    throw new DbError('Подключите '+providers[defaultModel().provider]+' и добавьте подтверждённую вакансию.');
   }
   if (unsafeOffer(rules.all())) throw new DbError(holdReason);
   if (allowInline && (policy==null || policy==='' || policy===WHATSAPP_NOTICE)) return WHATSAPP_NOTICE;
   let url;
   try { url=new URL(String(policy)); } catch {}
   if (!url || url.protocol!=='https:' || url.username || url.password || url.href.length>480) {
-    throw new DbError('Укажите ссылку HTTPS на условия обработки данных, включая срок хранения и передачу в DeepSeek.');
+    throw new DbError('Укажите ссылку HTTPS на условия обработки данных, включая срок хранения и передачу выбранному сервису ИИ.');
   }
   return url.href;
 }
@@ -104,6 +105,7 @@ export function connected(id) {
 export const authorized = person => {
   const profile=isWhatsApp(person?.id) ? state.whatsapp : state.business;
   return Boolean(profile && person?.business?.consent &&
+    (person.business.provider || 'deepseek')===defaultModel().provider &&
     person.business.connection===profile.id && person.business.policy===profile.policy);
 };
 export function routeProblem(person, { manual=false, prompt=false, now=Date.now() }={}) {
@@ -129,7 +131,7 @@ export function advertLink(code,botName,lang="ru",wa=false) {
   if (state.mode!=='hiring') return botName?`https://t.me/${botName}?start=${code}`:'';
   const b=businessState();
   if ((!wa && (!b.active || !/^[a-z0-9_]{4,32}$/i.test(b.username||''))) || !/^s_[a-f0-9]{10}$/i.test(code) ||
-    unsafeOffer(rules.all()) || !secrets.deepseek || !rules.all().some(r=>r.kind==='vacancy'&&!r.demo)) return '';
+    unsafeOffer(rules.all()) || !hasKey(defaultModel()) || !rules.all().some(r=>r.kind==='vacancy'&&!r.demo)) return '';
   const msg=lang==='uk'?`Вітаю! Цікавить робота водієм на пасажирських рейсах. [${code}]`:`Здравствуйте! Интересует работа водителем на пассажирских рейсах. [${code}]`;
   const base=wa ? 'https://wa.me/'+state.whatsapp.account : 'https://t.me/'+b.username;
   return `${base}?text=${encodeURIComponent(msg)}`;
@@ -139,12 +141,13 @@ export function advertSource(text) {
   return code && state.sources.find(x=>x.code===code)?.code;
 }
 export function consentPrompt(lang='ru', policy=state.business?.policy) {
+  const provider=providers[defaultModel().provider];
   const link=policy?.startsWith('https://')
     ? (lang==='uk'?' Умови та строк зберігання — ':' Условия и срок хранения — ')+policy : '';
-  if (lang==='uk') return `Вітаю! Я ШІ-помічник із найму. Щоб обговорити вакансію та заповнити анкету, ми збережемо листування в CRM і передамо текст, голосові повідомлення та фото в DeepSeek для обробки.${link}
+  if (lang==='uk') return `Вітаю! Я ШІ-помічник із найму. Щоб обговорити вакансію та заповнити анкету, ми збережемо листування в CRM і передамо текст, голосові повідомлення та фото в ${provider} для обробки.${link}
 
 Якщо розмова перерветься, я можу нагадати про вакансію. Щоб вимкнути нагадування, напишіть «Не нагадуйте». Для згоди напишіть «Згоден» або «Згодна», для розмови з людиною — «Менеджер». Відкликати дозвіл можна словами «Відкликаю згоду».`;
-  return `Здравствуйте! Я ИИ-помощник по найму. Чтобы обсудить вакансию и заполнить анкету, мы сохраним переписку в CRM и передадим текст, голосовые и фото в DeepSeek для обработки.${link}
+  return `Здравствуйте! Я ИИ-помощник по найму. Чтобы обсудить вакансию и заполнить анкету, мы сохраним переписку в CRM и передадим текст, голосовые и фото в ${provider} для обработки.${link}
 
 Если разговор прервётся, я могу напомнить о вакансии. Чтобы отключить напоминания, напишите «Не напоминайте». Если вы согласны, напишите «Согласен» или «Согласна». Чтобы поговорить с сотрудником, напишите «Менеджер». Отозвать разрешение можно фразой «Отзываю согласие».`;
 }

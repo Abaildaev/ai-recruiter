@@ -120,7 +120,7 @@ test('Придуманная моделью анкета и отказ от зв
   draft=n=>({reply:n===1?'Хорошо, спасибо.':'За полный месяц предлагают 2600–3000 евро брутто.',
     profile:[{id:category.id,answer:'D'}],name:'Иван',note:'У Ивана категория D',no_phone:true});
   await core.clientMessage('81011','Какая зарплата?');
-  assert.match(sent.at(-1),/2600–3000 евро брутто/);
+  assert.match(sent.at(-1),/2600[-–]3000 евро брутто/);
   const c=await clients.get('81011');
   assert.deepEqual([c.profile,c.real_name,c.note,c.no_phone],[[],'','',false]);
   assert.deepEqual(await leads.of(c.id),[]);

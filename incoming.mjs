@@ -32,6 +32,11 @@ export function createQueue(io) {
       prior.flush();
     }
     const wait = pending.get(id) || { parts: [], updates: [], epoch, handoff, consent };
+    if (person && io.beginTyping && !pending.has(id)) {
+      const subject={...person,handoff,automationEpoch:epoch};
+      const started=io.beginTyping(person,()=>core.stillAssigned(subject));
+      wait.release=()=>Promise.resolve(started).then(stop=>stop?.()).catch(()=>{});
+    }
     if (person) wait.parts.push(...part.map(p=>({...p,source:update})));
     else wait.parts.push({ ...part, from: message?.message_id });
     wait.updates.push(update);
@@ -46,7 +51,7 @@ export function createQueue(io) {
         if (id !== 'test-tg') return failed(wait.updates, chat, err);
         io.testError?.(chat,err);
         return finish(wait.updates);
-      });
+      }).finally(()=>wait.release?.());
     };
     wait.timer=setTimeout(wait.flush,WAIT);
     pending.set(id, wait);
@@ -62,6 +67,7 @@ export function createQueue(io) {
       if (keep && !ids) {
         clearTimeout(wait.timer);
         pending.delete(id);
+        wait.release?.();
         try { await core.keepPaused(keep,wait.parts,wait.updates); }
         catch (err) { await failed(wait.updates,null,err); throw err; }
         await finish(wait.updates);
@@ -74,6 +80,7 @@ export function createQueue(io) {
       if (!wait.parts.length) {
         clearTimeout(wait.timer);
         pending.delete(id);
+        wait.release?.();
         await finish(wait.updates);
       } else {
         for (const update of changed) await inbox.revise(update,wait.parts.filter(p=>p.source===update));
@@ -100,6 +107,7 @@ export function createQueue(io) {
   function stop() {
     for (const wait of pending.values()) {
       clearTimeout(wait.timer);
+      wait.release?.();
       for (const id of wait.updates) working.delete(id);
     }
     pending.clear();

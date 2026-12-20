@@ -2,8 +2,11 @@
 // секреты и профиль Chrome остаются локально. Нет маршрута «по умолчанию» в Telegram.
 import { createHash, randomBytes } from 'node:crypto';
 import { DbError, clients, inbox, messages, save, saveSecrets, secrets, state } from './store.mjs';
-import { checkedPolicy, routeProblem, waId, waLive, waOnline, waState } from './business.mjs';
+import { defaultModel, hasKey, providers } from './models.mjs';
+import { demoReply } from './brain.mjs';
+import { choice, checkedPolicy, routeProblem, waId, waLive, waOnline, waState } from './business.mjs';
 import { forgetCandidate, forgetWaiting, protectiveRequest } from './business-inbox.mjs';
+import { firstDelay, waitTyping, paceOn } from './pace.mjs';
 import { createQueue } from './incoming.mjs';
 import { inOrder, interruptReminder, out } from './core.mjs';
 import { notifyWorker } from './telegram.mjs';
@@ -74,6 +77,21 @@ out.whatsapp=(person,m)=>{
   if (m.files?.length) throw new DbError('Для WhatsApp отправьте текст или ответьте с рабочего телефона.');
   return send(person,m.content,m.owner);
 };
+// Статус сессии WhatsApp Web не должен остановить более новый ответ того же собеседника.
+const indicators=new WeakMap();
+out.typingWa=async(person)=>{
+  const w=state.whatsapp;
+  if (!current(w) || w.mode!=='web' || !web || w.id!==person?.business?.connection || !w.confirmed) return;
+  const started=web.typing(person.business.peer);
+  indicators.set(person,started);
+  await started;
+};
+out.stopTypingWa=async person=>{
+  const started=indicators.get(person);
+  indicators.delete(person);
+  const stop=await started;
+  await stop?.();
+};
 // Статус иногда приходит ещё до возврата HTTP-ответа и записи исходящего
 // идентификатора в БД. Повторяем сверку после сохранения этого идентификатора.
 const earlyFailures=new Map();
@@ -96,7 +114,22 @@ out.waDelivered=async(person,ids)=>{
 const queue=createQueue({
   order:'wa-business',channel:'whatsapp',validPeer,failure,failedNotice,notify:notifyWorker,
   part:m=>({from:m.message_id,...m.part,...(m.part.kind?{load:()=>downloadWhatsApp(m.part.id)}:{})}),
-  load:downloadWhatsApp,notice:(person,text)=>send(person,text,false,true)
+  load:downloadWhatsApp,
+  async notice(person,text) {
+    try {
+      if (paceOn() && state.whatsapp?.mode==='web') {
+        await waitTyping(firstDelay(text),()=>out.typingWa(person));
+      }
+      return await send(person,text,false,true);
+    } finally { await out.stopTypingWa(person); }
+  },
+  // Пока модель думает над ответом, в WhatsApp видно «печатает».
+  beginTyping:(person,guard)=>{
+    const w=state.whatsapp;
+    if (current(w) && w.mode==='web' && w.id===person.business?.connection) {
+      return web?.typing(person.business.peer,guard);
+    }
+  }
 });
 out.waIncoming=id=>queue.pending.has(id);
 export const hasPending=queue.busy;
@@ -108,16 +141,89 @@ function accept(update) {
   return queue.handleBusiness(update,event);
 }
 export async function replayWhatsApp() {
-  if (!waOnline()) return;
+  if (!waOnline() || state.whatsapp.demoUntil) return;
   for (const update of await inbox.all(true)) if (state.mode==='hiring' || update.safetyOnly) accept(update);
 }
 
-// Запись в inbox до подтверждения webhook. При повторной доставке этого же
-// события putWhatsApp вернёт undefined даже после перезапуска процесса.
+// Тест ограничен одним номером и 15 минутами. Согласие на демо действует только в памяти.
+let trial;
+function cancelTrial() {
+  trial?.controller.abort();
+  trial=null;
+}
+const demoReceipts=new Set();
+const isDemo=w=>current(w) && !w.confirmed && w.demoUntil>Date.now() && phone(w.pilot) &&
+  w.pilot!==w.account && waOnline() && state.mode==='hiring';
+async function demoAnswer(w,{key,peer,part,mine,action='message',date,failed}) {
+  if (!isDemo(w) || peer!==w.pilot || mine || failed || action!=='message' || !part?.text ||
+      !Number.isSafeInteger(date) || date<w.started || date>Date.now()/1000+60) return;
+  const receipt=hash(w.id+'/'+peer+'/'+key);
+  if (demoReceipts.has(receipt)) return;
+  demoReceipts.add(receipt);
+  if (demoReceipts.size>512) demoReceipts.delete(demoReceipts.values().next().value);
+  waLive.lastIn=Date.now();
+  const until=w.demoUntil, session=web;
+  const live=()=>isDemo(state.whatsapp) && state.whatsapp.id===w.id && state.whatsapp.demoUntil===until &&
+    state.whatsapp.pilot===peer && session===web;
+  const input=part.text.trim().toLowerCase();
+  if (/^(стоп|stop|отмена)[.!]?$/u.test(input) || protectiveRequest(input)) {
+    cancelTrial();
+    w.demoUntil=0;
+    await save();
+    return;
+  }
+  const m=defaultModel();
+  if (trial?.until!==until || trial?.id!==w.id || trial?.model!==m.id) {
+    cancelTrial();
+    trial={id:w.id,until,model:m.id,controller:new AbortController(),count:0};
+  }
+  const attempt=trial, signal=trial.controller.signal;
+  const shown=trial.shown, accepted=trial.accepted;
+  let text=/время|час/u.test(input) ? 'На сервере сейчас '+new Date().toISOString().slice(11,19)+' UTC. Связь работает.' :
+    /провер|тест|связь/u.test(input) ? 'Вижу ваше сообщение. WhatsApp принимает и отправляет сообщения. Проверка прошла!' :
+    'Привет! Я тестовый помощник. Напишите «Проверка» или «Время». Чтобы закончить тест, напишите «Стоп».';
+  // Подтверждаем webhook сразу. Внутри одного теста ответы идут по порядку.
+  void inOrder('wa-demo',async()=>{
+    const current=()=>live() && !signal.aborted && defaultModel().id===m.id;
+    if (!current()) return;
+    let thinking;
+    try {
+      if (w.demoAI) {
+        if (!shown) {
+          text='Привет! Для проверки я передам тестовые вопросы в '+providers[m.provider]+' ('+m.label+'). База CRM не используется. Не указывайте личные данные. Если согласны, напишите «Согласен». Для завершения напишите «Стоп».';
+        } else if (!accepted) {
+          if (choice(input,false)!=='allow') return;
+          attempt.accepted=true;
+          text='Готов! Задайте любой тестовый вопрос. Каждый вопрос обрабатывается отдельно. До 8 ответов за тест.';
+        } else if (attempt.count>=8) {
+          text='Лимит теста исчерпан. Начните новый тест в CRM.';
+        } else {
+          attempt.count++;
+          thinking=session?.typing(peer,current);
+          try { text=await demoReply(part.text,{signal,current}); }
+          catch { text='Связь с WhatsApp есть. Модель не ответила. Проверьте её настройки в CRM.'; }
+        }
+      }
+      if (!current()) return;
+      if (paceOn()) await waitTyping(firstDelay(text),()=>current() && session?.typing(peer));
+      if (!current()) return;
+      if (session) await session.send(peer,text);
+      else await cloudSend(cloud(w),peer,text);
+      attempt.shown=true;
+      if (live()) waLive.lastSent=Date.now();
+    } finally {
+      const stop=await thinking;
+      await stop?.();
+      if (session && !live()) await session.stopTyping(peer);
+    }
+  }).catch(failure);
+}
+// Для обычных входящих запись в inbox происходит до подтверждения webhook.
 async function receive(w,item,receivedAt=Date.now()) {
-  if (!current(w) || !w.confirmed) return;
+  if (!current(w) || (!w.confirmed && !isDemo(w))) return;
   const {peer,key,mine,date,action='message'}=item;
   if (!validPeer(peer,w) || peer===w.account || typeof key!=='string' || !key || key.length>600) return;
+  if (!w.confirmed) return demoAnswer(w,item);
   const message_id=numberOf(key);
   if (item.failed) {
     failure();
@@ -205,7 +311,7 @@ async function startWeb(w,makeClient) {
     const client=await makeClient(w.id);
     if (!ours()) return;
     web=webSession(client,{
-      enabled:()=>ours() && waOnline() && state.whatsapp.confirmed,
+      enabled:()=>ours() && waOnline() && (state.whatsapp.confirmed || isDemo(state.whatsapp)),
       async qr(code) {
         if (!ours()) return;
         const version=++qrVersion;
@@ -277,6 +383,7 @@ export async function resumeWhatsApp(makeClient=webClient,retry=false) {
   offline('Запросите новый QR-код.');
 }
 export async function stopWhatsApp(logout=false) {
+  cancelTrial();
   generation++;
   resetLive();
   forgetWaiting(true);
@@ -325,16 +432,34 @@ export function configureWhatsApp(body,makeClient=webClient) {
       }
       return resumeWhatsApp(makeClient,true);
     }
+    if (action==='endDemo' && w.demoUntil) {
+      cancelTrial();
+      w.demoUntil=0;
+      await web?.stopTyping(w.pilot);
+      await save();
+      return;
+    }
     if (action!=='approve' || !waOnline() || (w.mode==='cloud' && !w.hooked)) {
       throw new DbError('Сначала проверьте подключение WhatsApp и настройку webhook для Cloud API.');
     }
     // Смена тестового номера не должна сбрасывать ранее сохранённую ссылку и согласия.
-    const policy=checkedPolicy(body.policy ?? w.policy,{allowInline:true});
     const pilot=String(body.pilot || '').trim().replace(/[+ ()-]/g,'');
     if ((body.pilot && !phone(pilot)) || pilot===w.account) throw new DbError('Для теста введите другой номер с кодом страны.');
+    if (body.demo===true) {
+      if (!phone(pilot)) throw new DbError('Для проверки нужен один тестовый номер с кодом страны.');
+      if (body.demoAI===true && !hasKey(defaultModel())) throw new DbError('Добавьте ключ выбранной модели или выберите тест связи без ключа.');
+      if (queue.busy()) throw new DbError('Дождитесь завершения текущего ответа WhatsApp.');
+      forgetWaiting(true);
+      cancelTrial();
+      Object.assign(w,{confirmed:false,demoAI:body.demoAI===true,pilot,started:Math.floor(Date.now()/1000),demoUntil:Date.now()+900000});
+      await save();
+      return;
+    }
+    const policy=checkedPolicy(body.policy ?? w.policy,{allowInline:true});
     if (!w.confirmed || w.pilot!==pilot || w.policy!==policy) {
       forgetWaiting(true);
-      Object.assign(w,{confirmed:true,policy,pilot,started:Math.floor(Date.now()/1000)});
+      cancelTrial();
+      Object.assign(w,{confirmed:true,demoAI:false,demoUntil:0,policy,pilot,started:Math.floor(Date.now()/1000)});
       await save();
     }
   });

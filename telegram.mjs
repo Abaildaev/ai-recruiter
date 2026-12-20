@@ -188,6 +188,19 @@ core.out.client = async (client, message) => {
   bot.lastSent=Date.now();
 };
 
+// Статус «печатает» на время паузы перед ответом. В проверке и демо не нужен.
+core.out.typingTg = async (client) => {
+  if (!client || bot.status !== 'on' || /^(?:test-|demo-)/.test(client.id)) return;
+  if (isWork(client.id)) {
+    const b = (await clients.get(client.id))?.business;
+    if (b?.peer && b?.connection) {
+      await call('sendChatAction', { chat_id: b.peer, business_connection_id: b.connection, action: 'typing' }).catch(() => {});
+    }
+    return;
+  }
+  await typing(client.id);
+};
+
 // ---------- Входящие ----------
 
 // Каждое входящее лежит в базе, пока не обработано до конца. Поэтому перезапуск, обрыв связи и сбой базы ничего не теряют.

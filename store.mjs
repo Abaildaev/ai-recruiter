@@ -134,7 +134,9 @@ CREATE INDEX IF NOT EXISTS callbacks_due ON seller.callbacks(first_due);
 // У пустой базы-получателя не должно появиться ни одной строки до копирования.
 const CHAT_MIGRATION = `
 ALTER TABLE seller.feed ADD COLUMN IF NOT EXISTS chat_id text NOT NULL DEFAULT 'main',
-  ADD COLUMN IF NOT EXISTS material boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS material boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS inference jsonb;
+ALTER TABLE seller.messages ADD COLUMN IF NOT EXISTS inference jsonb;
 ALTER TABLE seller.proposals ADD COLUMN IF NOT EXISTS chat_id text NOT NULL DEFAULT 'main';
 DO $chats$
 BEGIN
@@ -886,8 +888,8 @@ export const clients = {
 export const messages = {
   // author: кто из сотрудников написал вместо бота; files: голосовые и фото, сами они лежат в Telegram, здесь только их номера
   // Ответ сначала записан как недоставленный (failed), отметку снимает отправка.
-  add: (id, role, content, owner = false, author = '', files = [], reminderId = null) => one(`WITH seen AS (UPDATE seller.clients SET last_at = now() WHERE id = $1 AND mode=${modeSql()})
-    INSERT INTO seller.messages(client, role, content, owner, author, files, failed, mode, reminder_id) VALUES ($1, $2, $3, $4, $5, $6, $2 = 'assistant',${modeSql()},$7) RETURNING *`, [String(id), role, content, owner, author, JSON.stringify(files), reminderId]),
+  add: (id, role, content, owner = false, author = '', files = [], reminderId = null, inference = null) => one(`WITH seen AS (UPDATE seller.clients SET last_at = now() WHERE id = $1 AND mode=${modeSql()})
+    INSERT INTO seller.messages(client, role, content, owner, author, files, failed, mode, reminder_id,inference) VALUES ($1, $2, $3, $4, $5, $6, $2 = 'assistant',${modeSql()},$7,$8) RETURNING *`, [String(id), role, content, owner, author, JSON.stringify(files), reminderId,inference]),
   // Сообщение человека записано — одной командой убираем его из входящих: так оно не потеряется и не повторится.
   receive: (id, content, files = [], updates = [], businessIds = []) =>
     messages.receiveParts(id,[{content,files,ids:businessIds}],updates),
