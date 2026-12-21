@@ -21,6 +21,11 @@ export function selectModel({model='deepseek-flash',effort='auto'}={}) {
 export const defaultModel=()=>selectModel(secrets.llm);
 export const currentModel=()=>scope.getStore()?.choice || defaultModel();
 export const hasKey=(m=currentModel())=>!!secrets[m.provider];
+// Голос у прямого DeepSeek остаётся у него. Groq получает только звук
+// для маршрута OpenUncensored, когда владелец CRM отдельно его включил.
+export const voiceRoute=(m=currentModel())=>m.voice?'deepseek':
+  m.provider==='openuncensored' && secrets.groq?'groq':'';
+export const consentProvider=()=>voiceRoute(defaultModel())==='groq'?'openuncensored+groq':defaultModel().provider;
 
 // Выбор в чате действует только на этот запрос, включая все попытки и разбор фото.
 export function withModel(body,fn) {
@@ -51,17 +56,32 @@ export function reasoning(m) {
 // Сохраняем только счётчики из ответа API. Создание кэша не является чтением.
 const tokens=n=>Number.isSafeInteger(n) && n>=0;
 const dollars=n=>typeof n==='number' && Number.isFinite(n) && n>=0 && n<1e6;
-export function addUsage(total={},data) {
+export function addUsage(total={},data,estimate) {
   const hit=data?.prompt_tokens_details?.cached_tokens ?? data?.prompt_cache_hit_tokens;
   const next={...total,calls:(total.calls||0)+1};
+  if (tokens(data?.prompt_tokens)) {
+    next.inputs=(total.inputs||0)+1;
+    next.input=(total.input||0)+data.prompt_tokens;
+  }
+  if (tokens(data?.completion_tokens)) {
+    next.outputs=(total.outputs||0)+1;
+    next.output=(total.output||0)+data.completion_tokens;
+    const reasoning=data.completion_tokens_details?.reasoning_tokens ?? data.reasoning_tokens;
+    if (tokens(reasoning) && reasoning<=data.completion_tokens) {
+      next.reasoned=(total.reasoned||0)+1;
+      next.reasoning=(total.reasoning||0)+reasoning;
+    }
+  }
   if (tokens(hit) && tokens(data?.prompt_tokens) && hit<=data.prompt_tokens) {
     next.measured=(total.measured||0)+1;
     next.prompt=(total.prompt||0)+data.prompt_tokens;
     next.cached=(total.cached||0)+hit;
   }
-  if (dollars(data?.cost)) {
+  const quoted=dollars(data?.cost);
+  if (quoted || dollars(estimate)) {
     next.priced=(total.priced||0)+1;
-    next.cost=Number(((total.cost||0)+data.cost).toFixed(12));
+    if (!quoted) next.estimated=(total.estimated||0)+1;
+    next.cost=Number(((total.cost||0)+(quoted?data.cost:estimate)).toFixed(12));
   }
   return next;
 }
@@ -73,11 +93,20 @@ export function withClientUsage(client,fn) {
   const lesson=client==='test-web' && entry?.choice ? {choice:entry.choice,turn:entry.turn} : {};
   return scope.run({...lesson,client},fn);
 }
-export function recordUsage(model,usage) {
+export function recordSpeech(seconds,billed,cost) {
   const entry=scope.getStore();
-  if (entry) entry.usage=addUsage(entry.usage,usage);
+  if (!entry?.client || !Number.isFinite(seconds) || seconds<=0 || !dollars(cost)) return;
+  const u=entry.usage ||= {};
+  u.voices=(u.voices||0)+1;
+  u.audioSecs=(u.audioSecs||0)+seconds;
+  u.billedSecs=(u.billedSecs||0)+billed;
+  u.voiceCost=Number(((u.voiceCost||0)+cost).toFixed(12));
+}
+export function recordUsage(model,usage,estimate) {
+  const entry=scope.getStore();
+  if (entry) entry.usage=addUsage(entry.usage,usage,estimate);
   state.llmUsage ||= {};
-  state.llmUsage[model.provider]=addUsage(state.llmUsage[model.provider],usage);
+  state.llmUsage[model.provider]=addUsage(state.llmUsage[model.provider],usage,estimate);
   saveSoon();
 }
 export function recordAnswer(choice,effort,extra) {
@@ -91,7 +120,7 @@ export function inference(bot=false,client) {
   if (bot) {
     Object.assign(info,entry.used);
     const usage=entry.usage;
-    if (usage?.measured || usage?.priced) info.usage=usage;
+    if (usage?.inputs || usage?.outputs || usage?.priced || usage?.voices) info.usage=usage;
   }
   return !client || Object.keys(info).length ? {inference:info} : {};
 }

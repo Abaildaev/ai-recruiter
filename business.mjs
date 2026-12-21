@@ -1,7 +1,7 @@
 // Привязывается ровно один рабочий профиль. Telegram и CRM проверяют право
 // ответа независимо. Неизвестному подключению никогда не выдаём доступ автоматически.
 import { createHash, randomBytes } from 'node:crypto';
-import { defaultModel, hasKey, providers } from './models.mjs';
+import { consentProvider, defaultModel, hasKey, providers, voiceRoute } from './models.mjs';
 import { DbError, rules, save, state } from './store.mjs';
 
 const DAY = 86_400_000;
@@ -103,7 +103,7 @@ export function connected(id) {
 export const authorized = person => {
   const profile=isWhatsApp(person?.id) ? state.whatsapp : state.business;
   return Boolean(profile && person?.business?.consent &&
-    (person.business.provider || 'deepseek')===defaultModel().provider &&
+    (person.business.provider || 'deepseek')===consentProvider() &&
     person.business.connection===profile.id && person.business.policy===profile.policy);
 };
 export function routeProblem(person, { manual=false, prompt=false, now=Date.now() }={}) {
@@ -139,13 +139,19 @@ export function advertSource(text) {
   return code && state.sources.find(x=>x.code===code)?.code;
 }
 export function consentPrompt(lang='ru', policy=state.business?.policy) {
-  const provider=providers[defaultModel().provider];
+  const model=defaultModel(), provider=providers[model.provider], voice=voiceRoute(model);
+  const media=lang==='uk'
+    ? (voice==='deepseek'?'текст, голосові повідомлення та фото':model.vision?'текст та фото':'текст')
+    : (voice==='deepseek'?'текст, голосовые и фото':model.vision?'текст и фото':'текст');
+  const audio=voice!=='groq'?'':lang==='uk'
+    ? ' Голосові повідомлення передамо в Groq для розшифрування, а текст — у '+provider+'.'
+    : ' Голосовые передадим в Groq для расшифровки, а текст — в '+provider+'.';
   const link=policy?.startsWith('https://')
     ? (lang==='uk'?' Умови та строк зберігання — ':' Условия и срок хранения — ')+policy : '';
-  if (lang==='uk') return `Вітаю! Я ШІ-помічник із найму. Щоб обговорити вакансію та заповнити анкету, ми збережемо листування в CRM і передамо текст, голосові повідомлення та фото в ${provider} для обробки.${link}
+  if (lang==='uk') return `Вітаю! Я ШІ-помічник із найму. Щоб обговорити вакансію та заповнити анкету, ми збережемо листування в CRM і передамо ${media} в ${provider} для обробки.${audio}${link}
 
 Якщо розмова перерветься, я можу нагадати про вакансію. Щоб вимкнути нагадування, напишіть «Не нагадуйте». Для згоди напишіть «Згоден» або «Згодна», для розмови з людиною — «Менеджер». Відкликати дозвіл можна словами «Відкликаю згоду».`;
-  return `Здравствуйте! Я ИИ-помощник по найму. Чтобы обсудить вакансию и заполнить анкету, мы сохраним переписку в CRM и передадим текст, голосовые и фото в ${provider} для обработки.${link}
+  return `Здравствуйте! Я ИИ-помощник по найму. Чтобы обсудить вакансию и заполнить анкету, мы сохраним переписку в CRM и передадим ${media} в ${provider} для обработки.${audio}${link}
 
 Если разговор прервётся, я могу напомнить о вакансии. Чтобы отключить напоминания, напишите «Не напоминайте». Если вы согласны, напишите «Согласен» или «Согласна». Чтобы поговорить с сотрудником, напишите «Менеджер». Отозвать разрешение можно фразой «Отзываю согласие».`;
 }

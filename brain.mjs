@@ -8,7 +8,7 @@ import { after } from './web/words.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const BASE = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
-import { completionBudget, currentModel, defaultModel, hasKey, reasoning, recordAnswer, recordUsage, providers } from './models.mjs';
+import { completionBudget, currentModel, defaultModel, hasKey, voiceRoute, reasoning, recordAnswer, recordUsage, recordSpeech, providers } from './models.mjs';
 const OPEN_BASE='https://api.openuncensored.com/v1';
 export const openCheck={at:0,available:false,model:''};
 const PRICE = { hit: 0.003, miss: 0.15, out: 0.6 }; // $ за 1 млн токенов вне часа пик
@@ -30,7 +30,7 @@ const ERRORS = {
 export class ModelError extends Error {
   constructor(code,model=currentModel()) {
     const ou=model.provider==='openuncensored';
-    const detail=code==='photo'?ERRORS.photo:
+    const detail=code==='groq'?groqCheck.status:code==='photo'?ERRORS.photo:
       ou && code===402?'Проверьте баланс OpenUncensored.':
       ou && code===400?'OpenUncensored отклонил запрос. Попробуйте уровень «Авто» или другую модель.':
       ERRORS[code]?.replace('DeepSeek',providers[model.provider]);
@@ -81,13 +81,16 @@ export async function modelReady() {
 }
 
 function addCost(u) {
-  if (!u) return;
+  if (!u || !Number.isSafeInteger(u.prompt_tokens) || !Number.isSafeInteger(u.completion_tokens) ||
+      u.prompt_tokens<0 || u.completion_tokens<0) return;
   const now = new Date(), h = now.getUTCHours(), d = now.getUTCDay();
   const peak = d >= 1 && d <= 5 && ((h >= 1 && h < 4) || (h >= 6 && h < 10)) ? 2 : 1;
-  const hit = u.prompt_cache_hit_tokens || 0;
+  const hit = u.prompt_tokens_details?.cached_tokens ?? u.prompt_cache_hit_tokens;
+  if (!Number.isSafeInteger(hit) || hit<0 || hit>u.prompt_tokens) return;
   const cost = (peak * (hit * PRICE.hit + (u.prompt_tokens - hit) * PRICE.miss + u.completion_tokens * PRICE.out)) / 1e6;
-  state.spent = (state.spent || 0) + (cost || 0); // без данных о расходе счётчик не ломаем
+  state.spent = (state.spent || 0) + (Number.isFinite(u.cost) && u.cost>=0?u.cost:cost);
   saveSoon();
+  return cost;
 }
 
 export function parseJson(text) {
@@ -125,7 +128,7 @@ async function callJson(messages, maxTokens, access) {
       });
       if (res.ok) {
         data=await res.json(); // связь может оборваться и посреди ответа
-        recordUsage(model,data?.usage);
+        recordUsage(model,data?.usage,ou?undefined:addCost(data?.usage));
       }
     } catch {
       if (access?.signal.aborted) throw new ModelError('cancelled');
@@ -137,7 +140,6 @@ async function callJson(messages, maxTokens, access) {
       Object.assign(openCheck,{model:model.id,at:Date.now(),available:false});
     }
     if (!res.ok) throw new ModelError(res.status,model);
-    if (!ou) addCost(data.usage);
     const choice = data.choices?.[0];
     if (choice?.finish_reason === 'length') {
       // Незавершённый JSON нельзя превращать в записи или команды. Повтор только по запросу владельца.
@@ -159,8 +161,57 @@ async function callJson(messages, maxTokens, access) {
 
 // Голосовое → текст. Telegram присылает Ogg Opus, его DeepSeek принимает без переделки. До 2 минут и 8 МБ.
 export const VOICE_SECONDS = 120, VOICE_BYTES = 8 * 1024 * 1024;
+// Отдельный ключ только для распознавания. Не отправляем историю, имя
+// контакта и ключ модели. При ошибке не пересылаем запись другому сервису.
+const GROQ_ASR='https://api.groq.com/openai/v1/audio/transcriptions';
+const GROQ_FORMATS=new Map([['audio/ogg','ogg'],['audio/wav','wav'],['audio/webm','webm'],
+  ['audio/mpeg','mp3'],['audio/mp4','m4a'],['audio/flac','flac']]);
+export const groqCheck={status:'',pending:0};
+
+async function groqHear(audio,type,access) {
+  const key=secrets.groq, mime=String(type).split(';')[0].trim().toLowerCase();
+  const ext=GROQ_FORMATS.get(mime);
+  if (!key || !ext || !audio?.byteLength || audio.byteLength>VOICE_BYTES) throw new ModelError('voice');
+  if (!hasKey()) throw new ModelError('nokey');
+  const changed=()=>key!==secrets.groq || voiceRoute()!=='groq' || access?.signal?.aborted;
+  const fail=reason=>{
+    if (changed()) throw new ModelError('cancelled');
+    groqCheck.status=reason;
+    throw new ModelError('groq');
+  };
+  groqCheck.pending++;
+  try {
+    const signal=await beforeAttempt(0,access,90000);
+    if (changed()) throw new ModelError('cancelled');
+    const form=new FormData();
+    form.append('model','whisper-large-v3-turbo');
+    form.append('response_format','verbose_json');
+    form.append('file',new Blob([audio],{type:mime}),'voice.'+ext);
+    let res,data;
+    try {
+      res=await fetch(GROQ_ASR,{method:'POST',redirect:'error',signal,
+        headers:{Authorization:'Bearer '+key},body:form});
+      if (res.ok) data=await res.json();
+      else await res.body?.cancel();
+    } catch { fail('Нет связи с Groq. Проверьте подключение и попробуйте ещё раз.'); }
+    if (changed() || (access && !await access.current())) throw new ModelError('cancelled');
+    if (res.status===401 || res.status===403) fail('Groq отклонил ключ. Проверьте права или замените ключ в настройках CRM.');
+    if (res.status===429) fail('Достигнут лимит Groq. Проверьте квоту и повторите позже.');
+    if ([400,413,415,422].includes(res.status)) fail('Groq не смог прочитать файл. Попробуйте другую запись до двух минут.');
+    if (!res.ok) fail('Groq временно недоступен. Проверьте настройки распознавания.');
+    const seconds=Number(data?.duration);
+    const billed=Math.max(10,Math.ceil(seconds));
+    recordSpeech(seconds,billed,0.04*billed/3600);
+    const text=str(data?.text,20000);
+    if (!text || Number(data?.duration)>VOICE_SECONDS) throw new ModelError('voice');
+    groqCheck.status='Голосовое успешно распознано через Groq.';
+    return text;
+  } finally { groqCheck.pending--; }
+}
+
 export async function hear(audio, type = 'audio/ogg', access) {
-  if (!currentModel().voice) throw new ModelError('voice');
+  if (voiceRoute()==='groq') return groqHear(audio,type,access);
+  if (voiceRoute()!=='deepseek' || !audio?.byteLength || audio.byteLength>VOICE_BYTES) throw new ModelError('voice');
   if (!secrets.deepseek) throw new ModelError('nokey');
   let problem = 'voice';
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -179,7 +230,10 @@ export async function hear(audio, type = 'audio/ogg', access) {
     if (res.status === 429 || res.status >= 500) { problem = res.status; continue; }
     if (res.status === 400 || res.status === 413) throw new ModelError('voice'); // не тот формат или слишком большой файл
     if (!res.ok) throw new ModelError(res.status);
-    state.spent = (state.spent || 0) + (Math.ceil((Number(data.duration_ms) || 0) / 1000) / 3600) * HOUR_OF_VOICE;
+    const seconds=Number(data.duration_ms)/1000;
+    const billed=Number.isFinite(seconds) && seconds>0 ? Math.ceil(seconds) : 0;
+    recordSpeech(seconds,billed,billed/3600*HOUR_OF_VOICE);
+    state.spent = (state.spent || 0) + billed/3600*HOUR_OF_VOICE;
     saveSoon();
     const text = str(data.text, 20000);
     if (!text) throw new ModelError('voice'); // тишина или шум

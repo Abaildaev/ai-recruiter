@@ -243,6 +243,139 @@ test('Пилот принимает только выбранный номер. 
   assert.equal(outgoing.length,2);
 });
 
+// Тестовая сеть полностью замкнута в памяти, платных запросов нет.
+const waVoice=()=>text('',{type:'audio',audio:{id:'456',mime_type:'audio/ogg; codecs=opus'}});
+const waModel='deepseek-v4.1-flash-1214-uncensored';
+async function speechFixture(run) {
+  const base=globalThis.fetch, voice=[], deep=[], expected='gsk_'+'x'.repeat(28);
+  let result=()=>Response.json({text:'Когда работает офис?',duration:3.8});
+  secrets.groq=expected;
+  secrets.openuncensored='ou-test-answer-only';
+  secrets.llm={model:waModel,effort:'high'};
+  globalThis.fetch=async(url,req)=>{
+    if (url==='https://api.groq.com/openai/v1/audio/transcriptions') {
+      voice.push(req);
+      return result(req);
+    }
+    if (url==='https://api.openuncensored.com/v1/chat/completions') {
+      deep.push(req);
+      return Response.json({choices:[{message:{content:JSON.stringify(await model())}}]});
+    }
+    return base(url,req);
+  };
+  try {
+    await cloud();
+    await run({voice,deep,expected,answer:fn=>{result=fn;}});
+  } finally {
+    globalThis.fetch=base;
+    delete secrets.llm;
+    delete secrets.groq;
+    delete secrets.openuncensored;
+  }
+}
+
+test('WhatsApp → Groq получает только звук после согласия, DeepSeek 1214 отвечает по тексту',()=>speechFixture(async({voice,deep,expected})=>{
+  assert.match(biz.consentPrompt('uk'),/Groq.*OpenUncensored/);
+  const msg=waVoice();
+  await incoming(msg);
+  assert.match(outgoing[0].text.body,/Groq.*OpenUncensored/);
+  assert.equal(voice.length+downloads.length+deep.length,0);
+  await incoming('Согласна');
+  await incoming(msg);
+  assert.equal(downloads.length,1);
+  assert.equal(voice.length,1);
+  const [asr]=voice;
+  assert.equal(asr.headers.Authorization,'Bearer '+expected);
+  assert.equal(asr.redirect,'error');
+  assert.equal(asr.method,'POST');
+  assert.deepEqual([...asr.body.keys()].sort(),['file','model','response_format']);
+  assert.equal(asr.body.get('file').name,'voice.ogg');
+  assert.equal(asr.body.get('file').type,'audio/ogg');
+  assert.equal(await asr.body.get('file').text(),'OggS fixture');
+  assert.equal(asr.body.get('model'),'whisper-large-v3-turbo');
+  assert.equal(asr.body.get('response_format'),'verbose_json');
+  const summary=await store.chatUsage('client',id);
+  assert.equal(summary.voices,1);
+  assert.equal(summary.audioSecs,3.8);
+  assert.equal(summary.billedSecs,10);
+  assert.ok(summary.voiceCost>0);
+  assert.equal(deep.length,1);
+  assert.equal(deep[0].headers.Authorization,'Bearer ou-test-answer-only');
+  assert.equal(JSON.parse(deep[0].body).model,waModel);
+  assert.match(deep[0].body,/Когда работает офис/);
+  assert.doesNotMatch(deep[0].body,/OggS|gsk_|ou-test-answer-only/);
+  assert.equal(calls.length,0,'Ключ прямого DeepSeek не задействован');
+  assert.match(outgoing.at(-1).text.body,/будням/);
+  assert.ok(!(JSON.stringify(await messages.recent(id,10))).includes(expected));
+}));
+
+test('Включение Groq требует нового согласия даже при той же модели диалога',()=>speechFixture(async({voice,expected,deep})=>{
+  delete secrets.groq;
+  await optIn();
+  assert.ok(biz.authorized(await clients.get(id)));
+  assert.doesNotMatch(outgoing[0].text.body,/Groq/);
+  secrets.groq=expected;
+  assert.ok(!biz.authorized(await clients.get(id)));
+  const previous=deep.length;
+  await incoming(waVoice());
+  assert.equal(downloads.length+voice.length,0);
+  assert.equal(deep.length,previous);
+  assert.match(outgoing.at(-1).text.body,/Groq/);
+  await incoming('Согласен');
+  assert.equal(voice.length,1);
+  assert.ok(biz.authorized(await clients.get(id)));
+}));
+
+test('Ошибку Groq не пересылаем кандидату или модели, не скачиваем длинный файл',()=>speechFixture(async({voice,answer,deep,expected})=>{
+  answer(()=>new Response(expected,{status:401}));
+  await incoming(waVoice());
+  await incoming('Согласен');
+  assert.equal(voice.length,1);
+  assert.equal(deep.length+calls.length,0);
+  assert.match(outgoing.at(-1).text.body,/текстом/);
+  assert.doesNotMatch(JSON.stringify(outgoing),/gsk_|401/);
+  const {groqCheck}=await import('../brain.mjs');
+  assert.match(groqCheck.status,/Groq отклонил ключ/);
+  let loaded=false;
+  await core.clientMessage(id,[{kind:'voice',seconds:121,id:'test',from:28510,load:async()=>{loaded=true;}}]);
+  assert.equal(loaded,false);
+  assert.equal(voice.length,1);
+  assert.equal(deep.length,0);
+}));
+
+test('Расходы в карточке охватывают сообщения до начала видимой страницы и не смешивают контакты',async()=>{
+  await cloud();
+  await optIn();
+  const usage={calls:1,inputs:1,input:500,outputs:1,output:36,cost:0.003,priced:1,measured:1,cached:300,prompt:500};
+  await messages.add(id,'assistant','Старая запись',false,'',[],null,{usage});
+  for(let i=0;i<105;i++) await messages.add(id,'user','Реплика '+i);
+  await messages.add(id,'assistant','Новая запись',false,'',[],null,{usage});
+  assert.equal((await core.card(id)).messages.length,100);
+  const total=await store.chatUsage('client',id);
+  assert.equal(total.cost,0.006);
+  assert.equal(total.cached,600);
+  assert.equal(total.output,72);
+  assert.equal(total.input,1000);
+  assert.equal(await store.chatUsage('client',biz.waId(account,other)),null);
+});
+
+test('В контексте WhatsApp последние 80 сообщений этого чата, включая давнюю договорённость',async()=>{
+  await cloud();
+  await optIn();
+  await messages.add(id,'user','За границей окна');
+  await messages.add(id,'user','Ранее договорились о встрече в пятницу');
+  for (let n=0;n<78;n++) {
+    const written=await messages.add(id,n%2?'user':'assistant','Контрольная фраза '+n);
+    if (written.failed) await messages.update(written.id,{failed:false});
+  }
+  await incoming('Когда работает офис?');
+  const turns=calls.at(-1).messages.filter(m=>m.role!=='system');
+  assert.equal(turns.length,80);
+  assert.match(turns[0].content,/встрече в пятницу/);
+  assert.match(turns.at(-1).content,/Когда работает офис/);
+  assert.doesNotMatch(JSON.stringify(turns),/За границей окна/);
+});
+
 test('Без распознавания голосовых WhatsApp просит текст. Файл не скачивается, запасной ключ не используется',async()=>{
   try {
     secrets.llm={model:'deepseek-v4.1-flash-1214-uncensored',effort:'high'};

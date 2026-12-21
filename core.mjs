@@ -1,7 +1,7 @@
 // Логика бота: обучение, разговоры с людьми, анкеты и заявки, напоминания.
 // Учить бота может только владелец: сообщения клиентов попадают сюда другой дорогой (clientMessage).
 import { ERASURE_TASK, atomic, callbacks, clients, feed, leads, messages, proposals, questions, reminders, rules, save, secrets, stages, state, t, DbError, requestLimit } from './store.mjs';
-import { currentModel, inference, withClientUsage } from './models.mjs';
+import { voiceRoute, inference, withClientUsage } from './models.mjs';
 import { ALL_KINDS } from './mode.mjs';
 import { choice as businessChoice, erasureRequested, canReplyUntil, isWork, isWhatsApp, waOnline, needsVerification, routeProblem, authorized } from './business.mjs';
 import { preferences,language,chatLanguage } from './dialogue.mjs';
@@ -587,7 +587,7 @@ async function read(client, parts, blind) {
     if (blind) return `${part.kind === 'voice' ? '🎤 (голосовое, бот его не слушал)' : '📷 (фото, бот его не смотрел)'}${part.caption ? `\n${part.caption}` : ''}`;
     const sign = part.kind === 'voice' ? '🎤' : '📷', caption = part.caption ? `\n${part.caption}` : '', skip = ++count > MAX_FILES;
     if (part.kind === 'photo' && (!state.photos || client.paused || skip)) return `${sign} (фото, бот его не смотрел)${caption}`;
-    if (part.kind==='voice' && !currentModel().voice) {
+    if (part.kind==='voice' && !voiceRoute()) {
       unclear=client.business?.language==='uk'?'Поки я можу прочитати тільки текст. Напишіть, будь ласка, повідомлення.':'Голосовые сейчас недоступны. Напишите, пожалуйста, текстом.';
       return sign+' (не удалось разобрать голосовое)'+caption;
     }
@@ -600,7 +600,7 @@ async function read(client, parts, blind) {
       if (part.kind==='voice' && file.length>VOICE_BYTES) throw new ModelError('voice');
       if (part.removed || (isWork(client.id) && !await stillAssigned(client))) return sign+' Вложение';
       const words = await withCandidateAccess(client, access => part.kind === 'voice'
-        ? hear(file,'audio/ogg',access) : look(file,part.mime,part.caption,access));
+        ? hear(file,part.mime || 'audio/ogg',access) : look(file,part.mime,part.caption,access));
       if (part.removed) return '';
       if (words && part.kind==='voice' && isWork(client.id)) {
         const action=businessChoice(words,true);
@@ -608,7 +608,9 @@ async function read(client, parts, blind) {
       }
       if (words) return `${sign} ${words}${caption}`;
     } catch (err) {
-      if (err instanceof ModelError && err.code !== 'voice') service = true; // кончились деньги или нет связи: об этом узнает владелец
+      if (err instanceof ModelError && (err.code==='groq' || err.code==='voice')) {
+        if (client.business?.language==='uk') unclear='Не вдалося розпізнати повідомлення. Напишіть, будь ласка, текстом.';
+      } else if (err instanceof ModelError) service = true; // кончились деньги или нет связи: об этом узнает владелец
       else if (!(err instanceof ModelError)) console.error('файл от клиента:', err.message);
     }
     unclear ||= part.kind === 'voice' ? 'Не получилось разобрать голосовое. Напишите, пожалуйста, текстом.' : 'Не получилось открыть фото. Расскажите, пожалуйста, словами, что на нём.';
@@ -729,9 +731,12 @@ const toOwner = (client, text, files = []) => tellOwner(`💬 ${who(client)}\n${
 
 // Заказ из режима продаж — не анкета, и наоборот. lead — с чем работаем сейчас, past — закрытая анкета: человек вернулся.
 const active = (lead) => Boolean(lead) && stages.get(lead.status)?.kind === 'open';
+// Один и тот же горизонт для ответа и напоминаний. Фильтрация скрытых
+// сообщений и область данных конкретного собеседника остаются прежними.
+const CLIENT_HISTORY = 80;
 async function about(id) {
   const history=[];
-  for (const m of await messages.recent(id,30)) {
+  for (const m of await messages.recent(id,CLIENT_HISTORY)) {
     if (m.failed || m.redacted) continue;
     const prior=history.at(-1);
     if (m.business_batch!=null && m.business_batch===prior?.business_batch) {
@@ -1075,7 +1080,7 @@ async function prepareReminder(reminder, { force = false, now = Date.now() },job
     // подтверждения Telegram или истечения окна ответа.
     if (needsVerification(client.business?.connection) && now<deadline(client)) return;
     if (!nudge && isWork(client.id) && now>=deadline(client) && authorized(client) && !client.paused && !client.silent) {
-      const last=(await messages.recent(client.id,30)).findLast(m=>m.role==='user');
+      const last=(await messages.recent(client.id,CLIENT_HISTORY)).findLast(m=>m.role==='user');
       await callbacks.schedule(client,last?.id,reminder.due,true);
     }
     return reminders.update(reminder.id,{status:'skipped',why,done_at:now});

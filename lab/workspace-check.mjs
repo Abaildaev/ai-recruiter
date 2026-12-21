@@ -38,7 +38,7 @@ try {
       await wait(950);
       const {messages,routing}=JSON.parse(opts.body);
       if (target.hostname==='api.openuncensored.com' && (routing?.strategy!=='cost' || routing.allow_fallbacks!==false)) throw new Error('Routing');
-      const usage={prompt_tokens:12000,prompt_tokens_details:{cached_tokens:9000,created_cache_tokens:3000},cost:0.00125};
+      const usage={completion_tokens:86,completion_tokens_details:{reasoning_tokens:28},prompt_tokens:12000,prompt_tokens_details:{cached_tokens:9000,created_cache_tokens:3000},cost:0.00125};
       if (messages.at(-2)?.content==='Проба повтора' && truncate) {
         truncate=false;
         return Response.json({usage,choices:[{finish_reason:'length',message:{content:''}}]});
@@ -136,6 +136,30 @@ try {
   await visible('#lesson');
   assert.equal(await page.$eval('#lessonModel',x=>x.value),first);
   assert.equal(await page.$$eval('#lessonModel option',xs=>xs.length),5);
+  assert.equal(await page.$eval('#mic',e=>e.disabled),true);
+  await page.goto(base+'/#setup/voice');
+  await visible('#stepGroq form input');
+  assert.equal(await page.$eval('#stepGroq',x=>{const b=x.getBoundingClientRect();return b.top>=0 && b.bottom<=innerHeight;}),true);
+  await page.type('#stepGroq input','gsk_'+'a'.repeat(27));
+  await page.click('#stepGroq form button');
+  await visible('#stepGroq [data-do=forgetGroqKey]');
+  assert.match(await page.$eval('#groqStatus',e=>e.textContent),/первом голосовом/);
+  assert.equal((await state()).model,first);
+  assert.equal(await page.$eval('#stepGroq input',e=>e.value),'');
+  await page.click('#nav [data-tab=teach]');
+  await visible('#mic');
+  assert.ok(await page.$eval('#mic',e=>!e.disabled && /Groq/.test(e.title)));
+  await page.goto(base+'/#setup/voice');
+  await visible('#stepGroq [data-do=forgetGroqKey]');
+  await page.reload({waitUntil:'domcontentloaded'});
+  await visible('#stepGroq [data-do=forgetGroqKey]');
+  assert.equal(await page.$eval('#stepGroq',x=>{const b=x.getBoundingClientRect();return b.top>=0 && b.bottom<=innerHeight;}),true);
+  await page.click('#stepGroq [data-do=forgetGroqKey]');
+  await visible('#stepGroq input');
+  assert.equal((await state()).hasGroq,false);
+  await page.click('#nav [data-tab=teach]');
+  await visible('#lesson');
+  assert.equal(await page.$eval('#mic',e=>e.disabled),true);
   // В некоторых приложениях буфер содержит и снимок, и текст. Передаём браузеру оба.
   const pastePhoto=()=>page.$eval('#lesson',async field=>{
     const canvas=document.createElement('canvas');
@@ -151,7 +175,7 @@ try {
   await page.type('#lesson','Проба повтора');
   await page.keyboard.press('Enter');
   await visible('#feed .retryLesson');
-  assert.equal(await page.$eval('#feed .modelUsage summary',x=>x.innerText.trim()),'Кэш 75% · $0,00125');
+  assert.equal(await page.$eval('#feed .modelUsage summary',x=>x.innerText.trim().split(' · Вход')[0]),'Кэш 75% · $0,00125');
   await page.waitForFunction(()=>!document.querySelector('#feed .retryLesson').disabled);
   assert.equal(requested,1);
   await page.type('#lesson','Новый черновик');
@@ -159,7 +183,9 @@ try {
   await visible('#answering');
   await page.waitForFunction(()=>document.querySelector('#answering').hidden && !document.querySelector('#feed .retryLesson'));
   assert.equal(requested,2);
-  assert.equal(await page.$eval('#openuncensoredUsage',x=>x.textContent),'В этой CRM · Кэш 75% · $0,0025');
+  assert.equal(await page.$eval('#openuncensoredUsage',x=>x.textContent.split(' · Вход')[0]),'В этой CRM · Кэш 75% · $0,0025');
+  assert.match(await page.$eval('#lessonUsage summary',x=>x.textContent),/За чат · Кэш 75% · \$0,0025 · Вход 24.000 · Ответ 172/);
+  assert.match(await page.$eval('#lessonUsage div',x=>x.textContent),/рассуждения — 56/);
   await page.click('#feed .modelUsage summary');
   assert.match(await page.$eval('#feed .modelUsage[open]',x=>x.innerText),/входных токенов/);
   assert.equal(await page.$eval('#lesson',x=>x.value),'Новый черновик');
@@ -172,7 +198,10 @@ try {
   assert.equal(await page.$eval('#lesson',x=>x.value),'Прочитай снимок');
   await page.keyboard.press('Enter');
   await visible('#feed .pendingPhoto');
-  await page.waitForFunction(()=>document.querySelector('#feed .lessonPhoto img')?.naturalWidth===72);
+  // Картинка доступна в момент записи вопроса. Ответ может прийти
+  // несколькими обновлениями позже на медленном сервере.
+  await page.waitForFunction(()=>document.querySelector('#feed .lessonPhoto img')?.naturalWidth===72 &&
+    document.querySelector('#answering').hidden && document.querySelector('#feed').innerText.includes('Получен PNG'));
   assert.ok(await page.$eval('#feed',x=>x.innerText.includes('Получен PNG') && !x.innerText.includes('Ненужная подпись')));
   assert.equal(requested,1);
   requested=0;
@@ -197,6 +226,7 @@ try {
   // Чужой чат не должен получить наш черновик.
   await page.click('#newThread');
   await page.waitForFunction(()=>!location.hash.endsWith('/main') && document.getElementById('lesson').value==='');
+  assert.match(await page.$eval('#lessonUsage summary',x=>x.textContent),/пока нет данных/);
   await page.goBack();
   await page.waitForFunction(()=>document.getElementById('lesson').value==='Черновик');
   block=true;
@@ -227,7 +257,8 @@ try {
   assert.match(await page.$eval('#test',x=>x.textContent),/Проверка кандидата/);
   await page.waitForFunction(()=>document.querySelector('#testWaiting').hidden);
   assert.equal(await page.$eval('#test',x=>x.innerText.split('Проверка кандидата').length-1),1);
-  assert.equal(await page.$eval('#test .modelUsage summary',x=>x.innerText.trim()),'Кэш 75% · $0,00125');
+  assert.equal(await page.$eval('#test .modelUsage summary',x=>x.innerText.trim().split(' · Вход')[0]),'Кэш 75% · $0,00125');
+  assert.match(await page.$eval('#testUsage summary',x=>x.textContent),/За чат · Кэш 75% · \$0,00125 .*Ответ 86/);
   await page.setViewport({width:1366,height:870});
   await page.click('#nav [data-tab=overview]');
   await visible('#path .stages');
@@ -241,6 +272,7 @@ try {
   await page.click('#people button');
   await visible('#person .head .waits button');
   assert.equal(await page.$eval('#person .modelUsage summary',x=>x.innerText.trim()),'Кэш 80% · $0,00173');
+  assert.match(await page.$eval('#person .chatUsage summary',x=>x.textContent),/За чат · Кэш 80% · \$0,00173/);
   assert.match(await page.$eval('#person .head .waits',x=>x.textContent),/удалить персональные данные/);
   assert.equal((await state()).badges.waiting,1);
   await page.setViewport({width:360,height:680});
@@ -258,6 +290,37 @@ try {
   const updated=await state();
   assert.equal(updated.badges.waiting,0);
   assert.equal(updated.badges.clients,2,'Закрытие задачи не должно удалять карточку автоматически');
+  await page.setViewport({width:1366,height:872});
+  await page.goto(base+'/#follow');
+  await visible('#wishExamples button');
+  const countBefore=requested;
+  assert.equal(await page.$$eval('#wishExamples button',xs=>xs.length),5);
+  assert.match(await page.$eval('#wishPlan',x=>x.textContent),/2 ч, 8 ч, 20 ч|План выключен/);
+  await page.click('#wishExamples button');
+  await page.keyboard.down('Alt');
+  await page.keyboard.press('Digit2');
+  await page.keyboard.up('Alt');
+  assert.match(await page.$eval('#followAsk',x=>x.value),/координатора\.\nНе предлагай созвон дважды/);
+  await page.click('#wishUndo');
+  assert.doesNotMatch(await page.$eval('#followAsk',x=>x.value),/созвон/);
+  await page.keyboard.down('Control');
+  await page.keyboard.press('Enter');
+  await page.keyboard.up('Control');
+  await page.waitForFunction(()=>document.querySelector('#wishes').innerText.includes('координатора'));
+  assert.equal(requested,countBefore);
+  const rules=(await state()).rules.filter(r=>r.kind==='follow' && r.text.includes('координатора'));
+  assert.equal(rules.length,1);
+  assert.equal(await page.$eval('#followAsk',x=>x.value),'');
+  await page.click('#wishExamples button');
+  await page.click('#wishSave');
+  assert.match(await page.$eval('#wishStatus',e=>e.textContent),/уже сохранено/);
+  for (const width of [1366,768,390,320]) {
+    await page.setViewport({width,height:785});
+    await wait(80);
+    assert.ok(await page.$eval('.wishPanel',x=>x.scrollWidth<=x.clientWidth+1 && x.getBoundingClientRect().right<=innerWidth+1),'Пожелания '+width);
+  }
+  await page.click('#wishHours');
+  await visible('#stepSchedule');
   assert.deepEqual(errors,[]);
   console.log('OK · вход, первый ключ, отмена, выбор модели, вставка PNG, чаты, рассуждения, задержка, повторный Enter, черновики, сбой сети, 8 размеров экрана, тест кандидата, воронка и обработка запроса на удаление.');
 } finally {

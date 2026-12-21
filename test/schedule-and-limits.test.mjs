@@ -11,7 +11,7 @@ test('Кэш и стоимость берутся из ответа API. Соз�
     prompt_tokens_details:{cached_tokens:0,created_cache_tokens:11136},
     content:'Личные данные',key:'не сохранять'
   });
-  assert.deepEqual(u,{calls:1,cached:0,measured:1,prompt:11140,cost:0.00383724,priced:1});
+  assert.deepEqual(u,{calls:1,inputs:1,input:11140,cached:0,measured:1,prompt:11140,cost:0.00383724,priced:1});
   assert.equal(usageSummary(u).label,'Кэш 0% · $0,00383724');
   assert.equal(usageSummary(addUsage({},{})),undefined);
   const next=addUsage(u,{cost:0,prompt_tokens:11140,prompt_cache_hit_tokens:11140});
@@ -23,13 +23,32 @@ test('Кэш и стоимость берутся из ответа API. Соз�
   assert.equal(usageSummary(addUsage(onlyCost,undefined)).label,'$0 (1 из 2 запросов)');
 });
 
+test('Учитываем выход и рассуждения раздельно, без удвоения. Данные провайдера приоритетнее оценки',()=>{
+  const first=addUsage({},{prompt_tokens:2000,completion_tokens:130,completion_tokens_details:{reasoning_tokens:120},
+    prompt_cache_hit_tokens:1600,cost:0.004},0.003);
+  const u=addUsage(first,{prompt_tokens:200,completion_tokens:40},0.0002);
+  assert.equal(u.cost,0.0042);
+  assert.equal(u.estimated,1);
+  assert.equal(u.inputs,2);
+  assert.equal(u.output,170);
+  assert.equal(u.reasoning,120);
+  assert.equal(u.measured,1);
+  assert.match(usageSummary(u).label,/Кэш 80% \(1 из 2 запросов\).*≈ .*0,0042.*Вход.*Ответ 170/);
+  assert.match(usageSummary(u).detail,/рассуждения — 120/);
+  assert.equal(usageSummary(addUsage({},{completion_tokens:90})).label,'Ответ 90');
+  const legacy=usageSummary({calls:1,cached:32,prompt:130,measured:1});
+  assert.match(legacy.detail,/токены — 130/);
+  assert.doesNotMatch(legacy.label,/Ответ 0|\$0/);
+});
+
 test('Отсутствие телеметрии нельзя выдавать за бесплатный запрос или попадание в кэш',()=>{
   for (const invalid of [-1,'0',null,NaN,Infinity,undefined,{price:1},10**16]) {
     const u=addUsage({},{cost:invalid,prompt_tokens:100,prompt_cache_hit_tokens:invalid});
-    assert.equal(usageSummary(u),undefined);
+    assert.equal(usageSummary(u).label,'Вход 100');
+    assert.match(usageSummary(u).detail,/Стоимость ответа модель не передала/);
   }
-  assert.equal(usageSummary(addUsage({},{prompt_tokens:50,prompt_cache_hit_tokens:51})),undefined);
-  assert.equal(usageSummary(addUsage({},{prompt_tokens:500,prompt_tokens_details:{created_cache_tokens:500}})),undefined);
+  assert.equal(usageSummary(addUsage({},{prompt_tokens:50,prompt_cache_hit_tokens:51})).label,'Вход 50');
+  assert.equal(usageSummary(addUsage({},{prompt_tokens:500,prompt_tokens_details:{created_cache_tokens:500}})).label,'Вход 500');
   assert.equal(usageSummary(addUsage({},{prompt_tokens:30000,prompt_cache_hit_tokens:29999})).label,'Кэш >99,9%');
   assert.equal(usageSummary(addUsage({},{prompt_tokens:30000,prompt_cache_hit_tokens:1})).label,'Кэш <0,1%');
 });

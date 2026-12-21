@@ -91,6 +91,7 @@
             <button class="small push" id="interview">Расспроси меня</button>
             <button id="chatDetails" class="quiet" title="Настройки чата" aria-label="Настройки чата"></button>
           </div>
+          <details class="chatUsage" id="lessonUsage"></details>
           <div class="log" id="feed" role="log" aria-label="История обучения"></div>
           <button id="jumpLatest" type="button" class="small" hidden aria-label="К последнему сообщению">↓ Вниз</button>
           <div id="answering" role="status" hidden></div>
@@ -120,6 +121,7 @@
         <section class="chat rehearsal" aria-label="Проверка">
           <div class="head"><div><h2>Проверка ответов</h2><p class="dim">Тестовый чат без отправки в мессенджеры</p></div>
             <span class="row push"><button class="small" id="nudge">Если замолчу?</button><button class="small" data-do="resetTest">Заново</button></span></div>
+          <details class="chatUsage" id="testUsage"></details>
           <div class="log" id="test" role="log" aria-label="Сообщения в тестовом чате"></div>
           <div id="testWaiting" class="dim" role="status" hidden></div>
           <form class="composer" id="testForm"><textarea id="client" rows="1" placeholder="Здравствуйте, …" aria-label="Сообщение от клиента"></textarea><button class="primary">Отправить</button></form>
@@ -145,19 +147,41 @@
         <p class="dim" id="callbackHint"></p>
         <ul id="callbacks" aria-label="Задачи владельца"></ul>
       </section>
-      <form class="ask"><textarea rows="1" id="followAsk" aria-label="Что поменять в напоминаниях"></textarea><button class="primary">Отправить</button></form>
-      <div class="answer" hidden></div>
+      <section class="card wishPanel" aria-labelledby="wishHeading">
+        <h2 id="wishHeading">Как напоминать о себе</h2>
+        <p id="wishGuide"></p>
+        <p class="dim" id="wishPlan"></p>
+        <div class="row wishExamples" id="wishExamples" aria-label="Быстрые примеры"></div>
+        <form id="wishForm">
+          <label for="followAsk">Ваше пожелание</label>
+          <textarea rows="2" id="followAsk" maxlength="1500" aria-describedby="wishKeys wishGuide"></textarea>
+          <div class="row">
+            <button class="primary" id="wishSave">Сохранить пожелание</button>
+            <button type="button" class="quiet" id="wishUndo" hidden>Отменить вставку</button>
+            <span class="dim" id="wishKeys">Нажмите пример, поправьте текст и сохраните. <span class="physicalKeys">В поле работают Alt + 1–5 и Ctrl / ⌘ + Enter для сохранения.</span></span>
+          </div>
+          <p id="wishStatus" role="status" hidden></p>
+        </form>
+        <div class="row"><h3>Сохранённые пожелания</h3><button type="button" class="small push" id="wishHours">Часы отправки</button></div>
+        <ul class="list" id="wishes"></ul>
+        <details class="wishHelp">
+          <summary>Обсудить план с ИИ</summary>
+          <p class="dim">Можно попросить ИИ предложить другой график или изменить правило. Сначала проверьте предложение, затем подтвердите изменения.</p>
+          <form class="ask"><textarea rows="1" id="followQuestion" aria-label="Вопрос о плане напоминаний" placeholder="Например, как мягко напомнить о встрече?"></textarea><button class="primary">Спросить ИИ</button></form>
+          <div class="answer" hidden></div>
+        </details>
+      </section>
       <div class="pair">
         <section class="card"><h2>Кому напишет</h2><ul class="turns" id="soon"></ul></section>
         <section class="card"><h2>Что уже сделал</h2><ul class="turns" id="past"></ul></section>
       </div>
-      <section class="card"><div class="row"><h2>Ваши пожелания</h2><p class="dim">Кому напоминать, а кому нет. Бот учитывает их перед каждым сообщением.</p></div><ul class="list" id="wishes"></ul></section>
     </div>
 
     <div class="page" data-page="setup" hidden>
       <div class="top settingsHeader"><h1>Настройки</h1>
         <nav id="settingsNav" aria-label="Быстрый переход в настройках">
           <button data-jump="stepOpen">Модели и ключи</button>
+          <button data-jump="stepGroq">Голосовые</button>
           <button data-jump="stepBot">Telegram</button>
           <button data-jump="stepWhatsApp">WhatsApp</button>
           <button data-jump="autoControl">Автоответы</button>
@@ -185,6 +209,21 @@
             <p class="dim off">Ключ создаётся на <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com/api_keys</a>.</p>
             <p class="dim usageTotal" id="deepseekUsage" hidden></p>
             <p class="on row"><span class="ok" id="spent"></span><button class="small push" data-do="forgetKey">Забыть ключ</button></p>
+          </div>
+        </div>
+        <div class="step" id="stepGroq">
+          <div>
+            <h3>Голосовые · Groq</h3>
+            <p class="dim">Для моделей OpenUncensored. Groq расшифровывает запись до двух минут, выбранная модель отвечает по тексту. Прямой DeepSeek обрабатывает голос сам.</p>
+          </div>
+          <div>
+            <p class="off">Создайте <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">отдельный ключ Groq для CRM</a> и вставьте его сюда.</p>
+            <form class="off" data-action="groqKey">
+              <input name="key" type="password" placeholder="gsk_…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Ключ Groq для CRM" maxlength="484" required>
+              <button class="primary">Подключить голос</button>
+            </form>
+            <p class="on row"><span id="groqStatus" role="status"></span><button class="small push" data-do="forgetGroqKey">Забыть ключ</button></p>
+            <p class="dim">В WhatsApp и Telegram Business при смене сервисов бот снова спросит согласие. Записи из чата обучения также отправляются в Groq. Распознавание оплачивается отдельно.</p>
           </div>
         </div>
         <div class="step" id="stepModel">
@@ -340,7 +379,7 @@
         <div class="step" id="stepSchedule">
           <div><h3>Фото и время</h3>
             <p class="dim">При включённых автоответах бот отвечает на входящие в любое время. Расписание ограничивает напоминания тем, кто перестал отвечать.</p>
-            <p class="dim">Обе модели DeepSeek принимают фото. Голосовые до двух минут доступны через прямой DeepSeek.</p>
+            <p class="dim">Обе модели DeepSeek принимают фото. Для голосовых до двух минут подключите Groq или выберите прямой DeepSeek.</p>
           </div>
           <form data-action="settings" id="settings">
             <label class="check"><input type="checkbox" class="switch" name="photos"> Бот смотрит присланные фото</label>

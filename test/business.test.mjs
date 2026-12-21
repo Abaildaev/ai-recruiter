@@ -923,6 +923,40 @@ test('Вставные слова и цитирование не меняют р
   }
 });
 
+test('Голос Telegram через Groq может отозвать согласие. Модель диалога не вызывается',async()=>{
+  const base=globalThis.fetch;
+  let voices=0;
+  const llm=[];
+  secrets.groq='gsk_'+'r'.repeat(25);
+  secrets.llm={model:'deepseek-v4.1-flash-1214-uncensored',effort:'auto'};
+  secrets.openuncensored='ou-test-only';
+  globalThis.fetch=async(url,req)=>{
+    if (String(url).endsWith('/audio/transcriptions')) {
+      voices++;
+      return Response.json({text:'Отзываю согласие',duration:3});
+    }
+    if (String(url).startsWith('https://api.openuncensored.com/')) {
+      llm.push(req.body);
+      return Response.json({choices:[{message:{content:JSON.stringify({reply:'Офис открыт по будням.'})}}]});
+    }
+    return base(url,req);
+  };
+  try {
+    await optIn();
+    assert.match(texts()[0].body.text,/Groq/);
+    assert.ok(business.authorized(await clients.get(id)));
+    const n=llm.length;
+    assert.ok(n);
+    await core.clientMessage(id,[{kind:'voice',mime:'audio/ogg',from:8731,id:'test-audio',seconds:3,load:async()=>Buffer.from('OggS')}]);
+    assert.equal(voices,1);
+    assert.equal(llm.length,n);
+    assert.equal(business.authorized(await clients.get(id)),false);
+  } finally {
+    globalThis.fetch=base;
+    delete secrets.llm; delete secrets.openuncensored; delete secrets.groq;
+  }
+});
+
 test('Голосовой отзыв в серии блокирует следующие вложения и текст до передачи чат-модели',async()=>{
   await optIn();
   const base=globalThis.fetch,calls=requests.length,sent=texts().length;

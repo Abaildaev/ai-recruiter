@@ -2,6 +2,7 @@ const $=id=>document.getElementById(id);
 export const modelById=(s,id)=>s?.models.find(m=>m.id===id);
 export const selected=s=>modelById(s,$('lessonModel').value) || modelById(s,s?.model);
 export const keyPresent=(s,m=selected(s))=>m?.provider==='deepseek'?s?.hasDeepseek:s?.hasOpen;
+export const canHear=(s,m=selected(s))=>Boolean(m && (m.voice || m.provider==='openuncensored' && s.hasGroq));
 export const keyPanel=m=>m.provider==='deepseek'?'stepKey':'stepOpen';
 export function signature(s,info) {
   const m=modelById(s,info?.model);
@@ -14,18 +15,36 @@ export function signature(s,info) {
 const number=new Intl.NumberFormat('ru-RU');
 const price=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:10});
 export function usageSummary(u) {
-  if (!u?.calls) return;
+  if (!(u?.calls || u?.voices)) return;
   const row=[], details=[];
   const coverage=n=>n===u.calls ? '' : ' ('+n+' из '+u.calls+' запросов)';
+  // У старых сообщений входные токены известны только при наличии кэша.
+  const input=u.inputs?u.input:u.prompt, inputs=u.inputs || u.measured;
+  if (inputs && Number.isFinite(input)) details.push('Входные токены — '+number.format(input)+coverage(inputs)+'.');
+  if (u.outputs) details.push('На ответ — '+number.format(u.output)+coverage(u.outputs)+'.');
+  if (u.reasoned) details.push('Из них на рассуждения — '+number.format(u.reasoning)+coverage(u.reasoned)+'.');
   if (u.measured && u.prompt>0 && u.cached>=0 && u.cached<=u.prompt) {
     const ratio=100*u.cached/u.prompt;
     const percent=ratio>99.95 && ratio<100?'>99,9':ratio>0 && ratio<0.05?'<0,1':number.format(+ratio.toFixed(1));
     row.push('Кэш '+percent+'%'+coverage(u.measured));
-    details.push('Из кэша прочитано '+number.format(u.cached)+' из '+number.format(u.prompt)+' входных токенов.');
+    details.push('Из кэша прочитано '+number.format(u.cached)+' из '+number.format(u.prompt)+' входных токенов. Без кэша — '+number.format(u.prompt-u.cached)+'.');
   }
-  if (u.priced && Number.isFinite(u.cost) && u.cost>=0) {
-    row.push((u.cost>0 && u.cost<1e-10?'<$0,0000000001':'$'+price.format(u.cost))+coverage(u.priced));
-    details.push('Сумма по данным API за вход и ответ, включая рассуждения.');
+  if (u.calls && !u.measured) details.push('Данные о попаданиях в кэш не переданы.');
+  const priced=u.priced && Number.isFinite(u.cost) && u.cost>=0;
+  if (u.voices) {
+    details.push('Голосовые — '+number.format(u.voices)+', длительность '+number.format(u.audioSecs)+' с. Оценка распознавания ≈ $'+price.format(u.voiceCost)+'.');
+  }
+  if (priced || u.voices) {
+    const cost=(priced?u.cost:0)+(u.voiceCost||0), estimate=u.estimated || u.voices;
+    row.push((estimate?'≈ ':'')+(cost>0 && cost<1e-10?'<$0,0000000001':'$'+price.format(cost))+(priced?coverage(u.priced):' за голос'));
+    details.push(estimate?'Есть оценка по тарифу. Точная сумма доступна у провайдера.':'Сумма по данным API за вход и ответ, включая рассуждения.');
+  }
+  if (u.calls && !priced) details.push('Стоимость ответа модель не передала.');
+  if (u.outputs || (!row.length && inputs)) {
+    const counts=[];
+    if (inputs) counts.push('Вход '+number.format(input));
+    if (u.outputs) counts.push('Ответ '+number.format(u.output));
+    row.push(counts.join(' · '));
   }
   if (!row.length) return;
   if (u.calls>1) details.unshift('Всего ответов API при обработке — '+number.format(u.calls)+'.');
@@ -48,7 +67,8 @@ function fill(model,effort,s,pick) {
     effort.dataset.model=m.id;
   }
   effort.value=m.levels.includes(pick.effort)?pick.effort:'auto';
-  const caps=m.voice?'Фото и голос до 2 мин.':m.vision?'Фото и текст.':'Только текст.';
+  const caps=m.voice?'Фото и голос до 2 мин.':(m.vision?'Фото и текст.':'Только текст.')+
+    (canHear(s,m)?' Голос до 2 мин. через Groq.':'');
   const hint=m.voice?'':' Уровень применяется, если его поддерживает модель.';
   return s.providers[m.provider]+' · '+caps+hint;
 }
@@ -82,6 +102,7 @@ export function modelControls(state,redraw) {
       const initial=suggested?{model:suggested.id,effort:'auto'}:s;
       workHint(s,revision!==saved?initial:{model:work.value,effort:level.value});
       saved=revision;
+      $('groqStatus').textContent=s.groqStatus || 'Ключ сохранён. Проверка при первом голосовом.';
       $('openStatus').textContent=s.openVerified?'Ключ проверен':'Ключ сохранён. Проверка при первом сообщении.';
       for (const provider of ['openuncensored','deepseek']) {
         const value=usageSummary(s.llmUsage?.[provider]);
@@ -104,7 +125,9 @@ export function modelControls(state,redraw) {
       model.title=s.providers[active.provider]+' · '+active.label;
       effort.title='Рассуждения · '+s.efforts[effort.value];
       const info=active.vision ? 'Фото можно вставить из буфера' : 'Для фото выберите DeepSeek';
-      if (keyPresent(s)) hint.textContent=info+' · Файлы до 8 МБ';
+      const sound=active.voice?'Голос до 2 минут · DeepSeek':canHear(s,active)?'Голос до 2 минут · Groq':'Для голоса подключите Groq в настройках';
+      $('mic').title=sound;
+      if (keyPresent(s)) hint.textContent=info+' · Файлы до 8 МБ'+(!active.voice && canHear(s,active)?' · Голос через Groq':'');
       else if (!s.hasOpen && !s.hasDeepseek) hint.textContent='Подключите один из двух сервисов';
       else hint.textContent='Для ответа нужен ключ '+s.providers[active.provider];
       hint.classList.toggle('keyNeeded',!keyPresent(s) && (s.hasOpen || s.hasDeepseek));

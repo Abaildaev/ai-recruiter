@@ -159,7 +159,7 @@ export function materials($, setDraft, hasKey, setPhoto, choice) {
   function attach(file) {
     if (!file || busy || add.disabled || add.hidden || $('lesson').readOnly) return;
     const audio=file.type.startsWith('audio/') || /\.(ogg|wav|m4a|mp3|webm)$/i.test(file.name);
-    if (audio && !choice()?.voice) return note('Для голоса выберите оригинальный DeepSeek.',true);
+    if (audio && !choice()?.voice) return note('Для голоса подключите Groq в настройках или выберите оригинальный DeepSeek.',true);
     if (isPhoto(file) && !choice()?.vision) return note('Для фото выберите DeepSeek.',true);
     if (!hasKey() && (isPhoto(file) || audio)) return note('Сначала введите ключ выбранной модели в настройках.',true);
     receive(file);

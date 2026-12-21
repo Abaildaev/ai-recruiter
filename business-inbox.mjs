@@ -32,7 +32,7 @@ const exactTime = t => Number.isSafeInteger(t) && t>0 && t*1000<=Date.now()+60_0
 const mediaOnly = p => p.kind ? [{kind:p.kind,id:p.id,mime:p.mime,name:p.name}] : [];
 const manualText = part => part.text || part.caption || 'Вложение';
 
-import { defaultModel } from './models.mjs';
+import { consentProvider } from './models.mjs';
 export async function businessUpdate(update,io) {
   const seq=update.update_id;
   const wa=io.channel==='whatsapp', profile=wa ? state.whatsapp : state.business;
@@ -87,7 +87,7 @@ export async function businessUpdate(update,io) {
     meta.lastIn=0;
     forgetCandidate(id);
   }
-  const provider=defaultModel().provider;
+  const provider=consentProvider();
   if ((old.provider || 'deepseek')!==provider) {
     meta.consent=0;
     meta.prompted=0;
@@ -204,7 +204,7 @@ export async function businessUpdate(update,io) {
               await inOrder(io.order,async()=>{
                 if (prompting.get(id)!==token || !connected(connection)) return;
                 const latest=await clients.get(id), current=latest?.business;
-                if (current?.connection!==connection || current.provider!==provider || current.policy!==policy || latest.handoff!==updated.handoff ||
+                if (current?.connection!==connection || current.provider!==provider || consentProvider()!==provider || current.policy!==policy || latest.handoff!==updated.handoff ||
                     latest.paused || current.consent || current.revoked) return;
                 const promptId=sent?.businessIds?.at(-1);
                 if (Number.isSafeInteger(promptId) && !io.failedNotice?.(updated,promptId)) {

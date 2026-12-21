@@ -318,7 +318,9 @@ test('Два клиента используют одни инструкции, 
     assert.match(message.content,id==='851'?/веранды/:/гостиной/);
     assert.equal(message.inference.usage.cached,value);
     assert.equal(message.inference.usage.calls,1);
-    assert.ok(!Object.hasOwn(message.inference.usage,'cost'));
+    assert.ok(message.inference.usage.cost>0);
+    assert.equal(message.inference.usage.estimated,1);
+    assert.deepEqual(await db.chatUsage('client',id),message.inference.usage);
   }
   await clients.update('851',{note:'Служебная пометка'});
   await core.clientMessage('851','Как забрать?');
@@ -344,7 +346,7 @@ test('Данные двух ответов модели складываются
   await core.clientMessage('853','Сколько стоит?');
   const sent=(await core.card('853')).messages.at(-1);
   assert.equal(modelCalls.length,2);
-  assert.deepEqual(sent.inference.usage,{calls:2,cached:200,prompt:1000,measured:2,cost:0.02,priced:2});
+  assert.deepEqual(sent.inference.usage,{calls:2,cached:200,prompt:1000,measured:2,cost:0.02,priced:2,inputs:2,input:1000,outputs:2,output:20});
   assert.ok(deliveries.every(m=>!/(?:Кэш|inference|cache|0\.02)/i.test(m.text)));
 });
 

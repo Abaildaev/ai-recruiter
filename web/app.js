@@ -1,4 +1,4 @@
-import { modelControls, modelById, keyPanel, keyPresent, signature, selected, usageSummary } from '/model-controls.mjs';
+import { canHear, modelControls, modelById, keyPanel, keyPresent, signature, selected, usageSummary } from '/model-controls.mjs';
 import { whatsappPanel, waLabel } from '/whatsapp.mjs';
 import { accountLabels, callbackReason, showHealth, showQuality, showReport, showExamples } from '/service.mjs';
 import { conversationPanel } from '/conversations.mjs';
@@ -81,7 +81,7 @@ function setWords() {
   document.querySelectorAll('#nav [data-tab]').forEach((b) => { b.children[1].textContent = words(PAGES[S.me.role][b.dataset.tab], S.mode); });
   $('wonOption').textContent = hiring() ? 'Вышел на линию' : 'Деньги получены';
   $('knowAsk').placeholder = hiring() ? 'Скажите словами, что добавить или поменять: «Стаж теперь от 5 лет»' : 'Скажите словами, что добавить или поменять: «Доставка теперь $5»';
-  $('followAsk').placeholder = hiring() ? 'Пожелания рекрутёру' : 'Например, «По воскресеньям не пиши»';
+  $('followAsk').placeholder = hiring() ? 'Например, не повторяй вопрос про документы' : 'Например, не предлагай созвон дважды';
   $('lesson').placeholder = 'Напишите сообщение…';
   $('client').placeholder = hiring() ? 'Здравствуйте, ищу работу…' : 'Здравствуйте, …';
 }
@@ -180,6 +180,18 @@ $('logout').onclick = async () => { await ask('logout', {}).catch(() => {}); loc
 
 // ---------- Общее ----------
 
+function chatMeter(meter,usage,id) {
+  if (meter.dataset.chat!==id) meter.open=false;
+  meter.dataset.chat=id;
+  const value=usageSummary(usage);
+  let title=meter.querySelector('summary');
+  if (!title) { title=el('summary'); meter.append(title,el('div')); }
+  const compact=value ? value.label : 'пока нет данных';
+  title.textContent='За чат · '+compact;
+  meter.lastElementChild.textContent=value
+    ? value.detail+' Показаны сохранённые данные по этому чату за всё время. У ранних сообщений статистики может не быть.'
+    : 'Когда модель передаст статистику, здесь появятся токены, данные о кэше и расходах. Стоимость прошлых ответов без статистики неизвестна.';
+}
 function showUsage(box,message) {
   if (S?.me.role!=='owner') return;
   const value=usageSummary(message.inference?.usage);
@@ -296,18 +308,28 @@ function render(s) {
   $('demoNote').hidden = !s.badges.demo || !['overview', 'clients', 'leads', 'follow'].includes(tab);
   $('demoNote').querySelector('button').hidden = s.me.role !== 'owner';
   if (s.me.role === 'owner') drawOwner(s);
-  if (first) openTab(Object.hasOwn(pages,currentPage()) ? currentPage() : Object.keys(pages)[0]);
+  if (first) {
+    if (!openVoiceSettings()) openTab(Object.hasOwn(pages,currentPage()) ? currentPage() : Object.keys(pages)[0]);
+  }
   else if (tab === 'teach' && changed && location.hash !== pageHash('teach')) history.replaceState(null,'',pageHash('teach'));
 }
 
 // ---------- Обзор ----------
 
+function openVoiceSettings() {
+  if (location.hash!=='#setup/voice' || S?.me.role!=='owner') return false;
+  openTab('setup',true);
+  document.querySelector('[data-jump="stepGroq"]').click();
+  return true;
+}
 $('settingsNav').addEventListener('click',event=>{
   const button=event.target.closest('[data-jump]');
   if (!button) return;
   const target=$(button.dataset.jump);
   if (!target || target.hidden) return;
-  target.scrollIntoView({block:'start'});
+  const voice=target.id==='stepGroq';
+  history.replaceState(null,'',voice?'#setup/voice':'#setup');
+  target.scrollIntoView({block:voice?'center':'start'});
   for (const item of $('settingsNav').children) item.setAttribute('aria-current',String(item===button));
 });
 function setupStep(id) {
@@ -687,7 +709,7 @@ function drawPerson(c) {
   const key = JSON.stringify([c, S.stages, S.mode]);
   if (shown.person === key || $('person').contains(document.activeElement) && document.activeElement.matches('.amount')) return;
   const same = shown.who === c.id, draft = same ? $('say')?.value || '' : '', typing = same && document.activeElement === $('say');
-  const opened = same && $('person').querySelector('details')?.open;
+  const opened = same && $('person').querySelector('details:not(.chatUsage)')?.open;
   const cursor = typing ? [$('say').selectionStart, $('say').selectionEnd] : [0, 0], old = same && $('person').querySelector('.log');
   const reading = old && old.scrollHeight - old.scrollTop - old.clientHeight > 80 ? old.scrollTop : null; // человек листает старое: не сбиваем
   shown.person = key;
@@ -776,6 +798,12 @@ function drawPerson(c) {
   } else if (!c.paused && !c.blocked) input.title = 'После отправки бот продолжит отвечать. Для ручного ведения чата включите паузу.';
   form.append(input, el('button', 'primary', 'Отправить'));
   if (input.disabled) form.querySelector('button').disabled=true;
+  if (S.me.role==='owner') {
+    const meter=el('details','chatUsage');
+    chatMeter(meter,c.chatUsage,c.id);
+    meter.open=Boolean(same && $('person').querySelector('.chatUsage')?.open);
+    head.append(meter);
+  }
   all.append(head, facts, log, form);
   $('person').replaceChildren(all);
   composer(form, input, async (text) => { const r = await post('say', { id: c.id, text }); if (r) drawPerson(r.result); return r; });
@@ -1108,7 +1136,7 @@ for (const [id,action,display] of [['serviceHealth','health',showHealth],['servi
 function drawOwner(s) {
   drawService(s);
   drawStart(s);
-  for (const [id, on] of [['stepKey', s.hasDeepseek], ['stepOpen',s.hasOpen], ['stepBot', s.bot.saved], ['stepDb', s.db.kind === 'supabase']]) {
+  for (const [id, on] of [['stepKey', s.hasDeepseek], ['stepOpen',s.hasOpen], ['stepGroq',s.hasGroq], ['stepBot', s.bot.saved], ['stepDb', s.db.kind === 'supabase']]) {
     $(id).querySelectorAll('.on').forEach((e) => { e.hidden = !on; });
     $(id).querySelectorAll('.off').forEach((e) => { e.hidden = on; });
   }
@@ -1187,6 +1215,8 @@ function drawOwner(s) {
   }));
 
   $('demoRules').hidden = !s.rules.some((r) => r.demo);
+  chatMeter($('lessonUsage'),s.lessonUsage,s.chatId);
+  chatMeter($('testUsage'),s.testUsage,'test-'+s.mode);
   drawStudio(s);
   drawTest(s);
   drawKnow();
@@ -1392,8 +1422,94 @@ const soonTime = (ms) => {
   return `${today(ms) ? 'сегодня' : day===soon ? 'завтра' : date(ms)} ${clock(ms)}`;
 };
 const turnName = (r) => (r.kind === 'asked' ? 'человек сам попросил' : r.kind === 'owner' || r.step < 0 ? 'по вашей просьбе' : `напоминание ${r.step + 1}`);
+function wishExamples() {
+  return [
+    ['Ждёт ответа', hiring()?'Не напоминай тем, кто ждёт подтверждения от координатора.':'Не напоминай, пока клиент ждёт ответа менеджера.'],
+    ['Звонок один раз', 'Не предлагай созвон дважды.'],
+    ['Пятница и воскресенье', 'Не пиши в пятницу после 18:00 и по воскресеньям.'],
+    [hiring()?'Без повтора о документах':'Без повтора о заказе', hiring()?'Не повторяй вопрос про документы.':'Не повторяй вопрос про заказ.'],
+    ['После отказа', 'Если человек отказался, больше не напоминай.']
+  ];
+}
+let previousWish;
+function wishFeedback(text='') {
+  $('wishStatus').textContent=text;
+  $('wishStatus').hidden=!text;
+}
+function clearWishPreview() {
+  previousWish=undefined;
+  $('wishUndo').hidden=true;
+  wishFeedback();
+}
+function addWishExample(i) {
+  const field=$('followAsk');
+  const text=wishExamples()[i]?.[1];
+  if (field.readOnly || !text) return;
+  if (field.value.includes(text)) { field.focus(); return; }
+  const next=[field.value.trimEnd(),text].filter(Boolean).join('\n');
+  if (next.length>field.maxLength) return wishFeedback('Сохраните текущий текст отдельно. Новое пожелание не поместится.');
+  previousWish=field.value;
+  field.value=next;
+  $('wishUndo').hidden=false;
+  wishFeedback();
+  field.focus();
+  field.setSelectionRange(next.length,next.length);
+}
+$('wishHours').onclick=()=>setupStep('stepSchedule');
+$('wishUndo').onclick=()=>{
+  if (previousWish===undefined) return;
+  $('followAsk').value=previousWish;
+  clearWishPreview();
+  $('followAsk').focus();
+};
+$('followAsk').oninput=clearWishPreview;
+$('followAsk').onkeydown=e=>{
+  if (e.isComposing || e.repeat) return;
+  if (e.key==='Enter' && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    $('wishForm').requestSubmit();
+  } else if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-5]$/.test(e.code)) {
+    e.preventDefault();
+    addWishExample(Number(e.code.slice(-1))-1);
+  }
+};
+$('wishForm').onsubmit=async e=>{
+  e.preventDefault();
+  const field=$('followAsk'),save=$('wishSave'),text=field.value.trim();
+  if (save.disabled) return;
+  if (!text) { field.focus(); return wishFeedback('Напишите пожелание или выберите пример выше.'); }
+  if (S.rules.some(r=>r.kind==='follow' && r.text.trim()===text)) return wishFeedback('Такое пожелание уже сохранено.');
+  save.disabled=field.readOnly=true;
+  $('wishUndo').disabled=true;
+  const owner=S.me.id, mode=S.mode;
+  try {
+    const ok=await post('ruleAdd',{kind:'follow',text});
+    if (S?.me.id!==owner || S.mode!==mode) return;
+    if (!ok) return wishFeedback('Не удалось сохранить. Текст остался в поле.');
+    field.value='';
+    clearWishPreview();
+    wishFeedback('Сохранено. Никому ничего не отправлено.');
+  } finally {
+    save.disabled=field.readOnly=false;
+    $('wishUndo').disabled=false;
+  }
+};
+function drawWishes(nudges,remind) {
+  const whom=hiring()?'кандидату':'клиенту';
+  $('wishGuide').textContent='Если разговор прервался, ИИ учитывает ваши пожелания, когда решает, стоит ли напомнить о себе и что написать '+whom+'. Этот текст видите вы и ИИ. Пожелание не отправляется как сообщение.';
+  const times=nudges.map(n=>n.hours+' ч').join(', ');
+  $('wishPlan').textContent=(remind?'Сейчас по плану через '+times+' после последнего сообщения собеседника.':'План выключен. Сохранённые пожелания сами его не включают.')+
+    ' Интервалы меняются в плане выше, разрешённые часы — в настройках. Пожелания помогают ИИ, но точную блокировку по дням недели не задают.';
+  block('wishExamples',S.mode,()=>wishExamples().map(([label,text],index)=>{
+    const b=button(label,()=>addWishExample(index),'small');
+    b.title=text+' (Alt + '+(index+1)+')';
+    b.setAttribute('aria-keyshortcuts','Alt+'+(index+1));
+    return b;
+  }));
+}
 function drawFollow() {
   const { nudges, remind, dayFrom, dayTo } = S.settings;
+  drawWishes(nudges,remind);
   $('remindOn').checked = remind;
   $('remindText').textContent = remind ? 'План включён' : 'План выключен';
   $('callbackPanel').hidden=!hiring();
@@ -1444,7 +1560,7 @@ function drawFollow() {
     return hiring() ? [el('h2','','Сообщения кандидату'),stops,foot] : [stops, foot];
   });
   block('wishes', [S.rules.filter((r) => r.kind === 'follow'), S.mode], ([list]) => (list.length ? list.map((r) => { const li = el('li'); li.append(el('span', 'text', r.text), sure('Удалить', () => post('removeRule', { id: r.id }), 'quiet')); return li; })
-    : [el('li', 'dim', hiring() ? 'Пока нет. Например, «Не повторяй вопрос про документы» или «Не предлагай созвон дважды».' : 'Пока нет. Например: «Если спрашивали про часы, напоминай чаще», «По воскресеньям не пиши».')]));
+    : [el('li', 'dim', 'Пока пусто. Можно оставить так и пользоваться обычным планом.')]));
 }
 $('remindOn').onchange = async () => {
   const on=$('remindOn').checked;
@@ -1641,7 +1757,7 @@ function drawComposer() {
   $('interview').hidden = Boolean(mode);
   $('interview').disabled = archived || busy || media;
   $('attach').disabled = archived || media;
-  $('mic').disabled = archived || !selected(S)?.voice || !keyPresent(S) || (media && !$('mic').classList.contains('recording'));
+  $('mic').disabled = archived || !canHear(S) || !keyPresent(S) || (media && !$('mic').classList.contains('recording'));
 }
 function recoverDraft(draft) {
   if (draft.mode) setMode(draft.mode);
@@ -1752,7 +1868,7 @@ const cancelMedia = materials($, (text, name, voice) => {
   if (material) throw Error('Уже есть вложение. Сначала отправьте или уберите его.');
   setMaterial({ image });
   lesson.focus();
-},()=>selected(S));
+},()=>({...selected(S),voice:canHear(S)}));
 extracted.oninput = countChars;
 $('cancelPreview').onclick = () => preview.close();
 preview.onclose = () => { extracted.value = ''; $('fileName').textContent = ''; };
@@ -1790,7 +1906,8 @@ function clearWorkspace() {
   setMaterial(null); setMode(null); studioView('talk');
   person = null; only = 'all'; editing = false; draft = null; dragged = null;
   peopleAsked++; asked++;
-  for (const id of ['lesson','client','search','knowAsk','knowSearch','followAsk']) $(id).value = '';
+  for (const id of ['lesson','client','search','knowAsk','knowSearch','followAsk','followQuestion']) $(id).value = '';
+  clearWishPreview();
   for (const id of ['person','people','feed','rules','outline','test','board','soon','past']) $(id).replaceChildren();
   $('split').classList.remove('open');
   for (const bar of bars) { bar.since = null; bar.box.replaceChildren(); }
@@ -1821,6 +1938,7 @@ async function refresh() {
       s.chats = prior.chats;
       s.feed = prior.feed;
     }
+    if (s?.chatRevision && s.chatRevision===prior?.chatRevision && s.lessonUsage===undefined) s.lessonUsage=prior.lessonUsage;
     if (s.chats && ((!S && !chatFromHash()) || (S && s.mode !== S.mode))) {
       const wanted = preferredChat(s);
       if (wanted && wanted !== s.chatId) { s = await ask(statePath(wanted)); options.etag = null; }
@@ -1853,6 +1971,7 @@ addEventListener('hashchange', () => {
   const token = location.hash.match(/^#invite=([\w-]+)$/)?.[1], page = currentPage();
   if (token) openInvite(token);
   else if (S && Object.hasOwn(PAGES[S.me.role],page)) {
+    if (openVoiceSettings()) return;
     const chat = chatFromHash();
     if (page !== tab) openTab(page, Boolean(chat));
     if (page === 'teach' && chat && chat !== S.chatId) selectConversation(chat,null,false);

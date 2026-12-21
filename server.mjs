@@ -17,7 +17,7 @@ lockDataDirectory(store.DIR);
 const {advertLink}=await import('./business.mjs');
 const { clients, leads, messages, questions, rules, save, saveSecrets, secrets, stages, state, t, users } = store;
 const { models, efforts, providers, defaultModel, currentModel, selectModel, hasKey, withModel }=await import('./models.mjs');
-const { asks, openCheck, checkKey, cleanSteps, copyOut, hear, VOICE_BYTES, currency, ModelError, PLAN_MAX } = await import('./brain.mjs');
+const { asks, openCheck, groqCheck, checkKey, cleanSteps, copyOut, hear, VOICE_BYTES, currency, ModelError, PLAN_MAX } = await import('./brain.mjs');
 const { ALL_KINDS, MODES } = await import('./mode.mjs');
 const auth = await import('./auth.mjs');
 const { demoDrivers, demoPeople } = await import('./demo.mjs');
@@ -58,6 +58,20 @@ let ready = false, problem = 'Запускаюсь…';
 
 class UserError extends Error {}
 
+function changeVoiceKey(key) {
+  if (groqCheck.pending || core.busy() || hasPending() || whatsapp.hasPending()) throw new UserError('Дождитесь завершения текущего ответа.');
+  const prev=secrets.groq;
+  if (key) secrets.groq=key;
+  else delete secrets.groq;
+  try { saveSecrets(); }
+  catch {
+    if (prev) secrets.groq=prev;
+    else delete secrets.groq;
+    throw new UserError('Не удалось сохранить настройку Groq.');
+  }
+  groqCheck.status='';
+}
+
 // Тяжёлую часть страницы пересобираем, только когда в базе что-то поменялось.
 let cached = { version: -1 };
 const cleanFeed = (items) => items.map(m => ({
@@ -68,6 +82,7 @@ async function saved() {
   if (cached.version === version && cached.mode === state.mode) return cached.data;
   const test = await clients.get(TEST);
   const data = {
+    testUsage:test ? await store.chatUsage('client',TEST) : null,
     version, badges: await store.badges(), users: await users.list(), catalog: new Map(), feeds: new Map(),
     // Новое значение и после перезапуска, когда числовая версия снова начинается с нуля.
     chatVersion: randomBytes(12).toString('base64url'),
@@ -80,7 +95,7 @@ const siteUrl = (tail = '') => (state.domain ? `https://${state.domain}` : `http
 
 // Общая сводка Hermes не содержит переписку. Для неё есть отдельный запрос review.
 async function view(me, requestedChat, knownHistory) {
-  const { version, badges, test, users: staff, catalog, feeds, chatVersion } = await saved();
+  const { version, badges, test, testUsage, users: staff, catalog, feeds, chatVersion } = await saved();
   const common = { ready, me, version, badges, shop: store.shopName(), currency: currency(), stages: stages.all(), mode: state.mode, asks: asks().length };
   if (me.role === 'manager') return common;
   // Список доступных диалогов и выбранный диалог проверяются раздельно для каждого владельца.
@@ -97,9 +112,9 @@ async function view(me, requestedChat, knownHistory) {
     if (feeds.size >= 4) feeds.delete(feeds.keys().next().value);
     const rows=cleanFeed(await store.feed.recent(80,true,null,chatId));
     if (core.retrySource(rows)) rows.at(-1).retryable=true;
-    feeds.set(chatId,rows);
+    feeds.set(chatId,{rows,usage:await store.chatUsage('lesson',chatId)});
   }
-  const feed = same ? undefined : feeds.get(chatId);
+  const feed = same ? undefined : feeds.get(chatId)?.rows;
   const showWhatsApp=me.role==='owner' && state.mode==='hiring';
   return {
     ...(chats ? { chats: same ? undefined : chats, chatId, chatRevision } : {}),
@@ -109,8 +124,11 @@ async function view(me, requestedChat, knownHistory) {
       ...(showWhatsApp?{wa:advertLink(s.code,'','ru',true),waUk:advertLink(s.code,'','uk',true)}:{}) })),
     rules: rules.all(), own: Object.keys(store.M().kinds), test, feed: me.role === 'tool' ? feed.filter((m) => !m.client && !m.personal) : feed,
     users: staff, roles: auth.ROLES, spent: state.spent || 0, hasKey:hasKey(defaultModel()), site: siteUrl(),
+    lessonUsage:me.role==='owner' ? feeds.get(chatId)?.usage : undefined,
+    testUsage:me.role==='owner' ? testUsage : undefined,
     llmUsage:me.role==='owner' ? state.llmUsage : undefined,
     models,efforts,providers,model:defaultModel().id,effort:defaultModel().effort,
+    hasGroq:!!secrets.groq,groqStatus:me.role==='owner' && secrets.groq ? groqCheck.status : undefined,
     hasDeepseek:!!secrets.deepseek,hasOpen:!!secrets.openuncensored,openVerified:openCheck.available,
     settings: { remind: state.remind, nudges: state.nudges, dayFrom: state.dayFrom, dayTo: state.dayTo, zone: state.zone, currency: state.currency, photos: state.photos },
     service: { ...serviceState(), callbacks: state.mode==='hiring' ? (await store.callbacks.due()).length : 0 }, db: store.dbStatus(), bot: { ...bot, saved: Boolean(secrets.telegram) },
@@ -152,6 +170,7 @@ const setup = {
   async key({ key }) {
     const clean = need(key, 'Вставьте ключ.');
     if (!/^[\x21-\x7e]+$/.test(clean)) throw new UserError('В ключе лишние символы. Скопируйте его ещё раз.');
+    if (clean.startsWith('gsk_')) throw new UserError('Для ключа Groq есть отдельное поле «Голосовые» в настройках.');
     if (clean.startsWith('ou-')) throw new UserError('Этот ключ нужно вводить в разделе OpenUncensored.');
     await checkKey(clean);
     secrets.deepseek = clean;
@@ -314,6 +333,11 @@ const owner = {
     saveSecrets();
     Object.assign(openCheck,{at:0,available:false,model:''});
   },
+  groqKey({key}) {
+    if (typeof key!=='string' || !/^gsk_[a-zA-Z0-9_-]{20,480}$/.test(key.trim())) throw new UserError('Проверьте ключ Groq. Он начинается с gsk_.');
+    changeVoiceKey(key.trim());
+  },
+  forgetGroqKey() { changeVoiceKey(); },
   modelSettings({model,effort}) {
     const selected=selectModel({model,effort});
     if (!hasKey(selected)) throw new UserError('Сначала добавьте ключ '+providers[selected.provider]+'.');
@@ -520,6 +544,9 @@ async function route(req, res) {
     ? await store.trainingChats.run(me.id,chat,act,{ writable: name !== 'history' })
     : await act();
   // Расходы и выбор модели в карточке доступны только владельцу.
+  if (me.role==='owner' && Array.isArray(result?.messages) && result.id) {
+    result.chatUsage=await store.chatUsage('client',result.id);
+  }
   if (me.role!=='owner' && Array.isArray(result?.messages)) {
     result.messages=result.messages.map(({inference,...item})=>item);
   }

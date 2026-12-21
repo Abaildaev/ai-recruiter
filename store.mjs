@@ -895,6 +895,24 @@ export const clients = {
   },
 };
 
+// Суммируем только сохранённые числовые поля на стороне БД. Не читаем
+// тексты всей переписки и не ограничиваем итог последней страницей чата.
+const usageFields=['calls','inputs','input','outputs','output','reasoned','reasoning','measured',
+  'prompt','cached','priced','estimated','cost','voices','audioSecs','billedSecs','voiceCost'];
+export async function chatUsage(kind,key) {
+  const lesson=kind==='lesson';
+  if (!lesson && kind!=='client') throw new DbError('Неизвестный тип чата.');
+  const table=lesson?'feed':'messages';
+  const where=lesson?"chat_id=$1 AND author='bot' AND client IS NULL AND lead IS NULL":"client=$1 AND role='assistant' AND NOT owner";
+  const sums=usageFields.map(k=>"SUM(CASE WHEN jsonb_typeof(u->'"+k+"')='number' THEN (u->>'"+k+"')::numeric END) AS \""+k+"\"");
+  const row=await one(`SELECT ${sums.join(',')} FROM (
+    SELECT inference->'usage' u FROM ${scoped(table)}
+    WHERE ${where} AND inference->'usage' IS NOT NULL
+  ) AS entries`,[String(key)]);
+  const items=Object.entries(row).filter(([,n])=>n!=null);
+  return items.length?Object.fromEntries(items.map(([k,n])=>[k,Number(n)])):null;
+}
+
 export const messages = {
   // author: кто из сотрудников написал вместо бота; files: голосовые и фото, сами они лежат в Telegram, здесь только их номера
   // Ответ сначала записан как недоставленный (failed), отметку снимает отправка.

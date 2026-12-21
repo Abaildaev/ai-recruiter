@@ -66,10 +66,11 @@ test('Фото в обучении передаётся модели вмест�
   await new Promise(resolve => sock.close(resolve));
   const env = { HOME: cwd, PORT: String(port), SELLER_DATA: join(cwd, 'data'), DEEPSEEK_API_KEY: 'offline-fixture',
     DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + model.address().port };
-  // Запросы обоих провайдеров замыкаются на локальном стенде. Чужой адрес не разрешается.
+  // Запросы моделей и распознавания замыкаются на стенде. Сеть отключена.
   await writeFile(join(cwd,'offline.mjs'),[
     'const send=globalThis.fetch;',
     'globalThis.fetch=(url,init)=>{',
+    "  if (url==='https://api.groq.com/openai/v1/audio/transcriptions' && init.headers.Authorization==='Bearer gsk_'+'v'.repeat(28) && init.body.get('file').name==='voice.wav') return Response.json({text:'Распознано без сети',duration:2});",
     "  const local=String(url).replace('https://api.openuncensored.com/',process.env.DEEPSEEK_BASE_URL+'/');",
     "  if (!local.startsWith(process.env.DEEPSEEK_BASE_URL+'/')) throw Error('Нет сети');",
     '  return send(local,init);',
@@ -179,6 +180,30 @@ test('Фото в обучении передаётся модели вмест�
       assert.equal((await api('teach',owner,{chatId,text:'Вопрос',...data})).status,400);
     }
     const settings=await request('openKey',{key:'ou-offline-fixture'});
+    const speech='gsk_'+'v'.repeat(28);
+    const wav=auth=>fetch(base+'/api/material?model='+encodeURIComponent(settings.models[0].id),{
+      method:'POST',headers:{Origin:base,'Content-Type':'audio/wav',...auth},body:Buffer.from('RIFF1234WAVE')
+    });
+    for (const role of [cli,manager]) {
+      assert.equal((await api('groqKey',role,{key:speech})).status,403);
+      assert.equal((await api('forgetGroqKey',role,{})).status,403);
+      assert.equal((await wav(role)).status,403);
+    }
+    assert.equal((await api('key',owner,{key:speech})).status,400);
+    for (const key of ['ou-incorrect-provider','gsk_short',speech+'\nmalformed',null]) {
+      assert.equal((await api('groqKey',owner,{key})).status,400);
+    }
+    assert.equal((await wav(owner)).status,400);
+    const enabled=await request('groqKey',{key:speech});
+    assert.equal(enabled.hasGroq,true);
+    assert.equal(enabled.model,settings.model);
+    assert.equal(enabled.models.length,5);
+    assert.ok(!JSON.stringify(enabled).includes(speech));
+    assert.equal((await (await wav(owner)).json()).text,'Распознано без сети');
+    assert.match((await request('state')).groqStatus,/успешно/);
+    assert.equal((await request('forgetGroqKey',{})).hasGroq,false);
+    assert.equal((await wav(owner)).status,400);
+    assert.ok(!(await readFile(join(env.SELLER_DATA,'secrets.json'),'utf8')).includes(speech));
     assert.ok(!JSON.stringify(settings).includes('offline-fixture'));
     assert.equal((await api('teach',owner,{chatId,model,image:png})).status,400);
     assert.equal(calls.length,prior);

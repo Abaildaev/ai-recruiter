@@ -221,7 +221,7 @@ const run = {
     return [
       `Занимается: ${s.modes[s.mode].toLowerCase()}`, s.shop ? title+' · '+s.shop : title+' указывать необязательно.',
       [provider,model.label,s.efforts[s.effort],s.hasKey?'ключ сохранён':'нужен ключ'].join(' · '),
-      model.voice && s.hasKey ? 'Распознавание голосовых включено.' : 'Голосовые не распознаются. Бот просит прислать текст.',
+      s.hasKey && (model.voice || s.hasGroq) ? 'Голосовые до двух минут · '+(model.voice?'DeepSeek':'Groq')+' (ключ сохранён).' : 'Голосовые не распознаются. Бот просит прислать текст.',
       `Telegram: ${s.bot.username ? `@${s.bot.username}` : 'нужен токен'}${s.bot.error ? ` (${s.bot.error})` : ''}`,
       describe(s.service),
       'Разбор чатов в Hermes: '+(s.hermesReview?'разрешён':'выключен владельцем'),
