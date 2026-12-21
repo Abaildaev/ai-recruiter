@@ -274,6 +274,19 @@ async function speechFixture(run) {
   }
 }
 
+test('Ключ из старой установки неизвестного формата не включает расшифровку и не передаёт записи',()=>speechFixture(async({voice})=>{
+  const {voiceRoute,validGroqKey}=await import('../models.mjs');
+  const {hear}=await import('../brain.mjs');
+  assert.equal(voiceRoute(),'groq');
+  for (const wrong of [null,{},'old-provider-key','gsk_short','gsk_'+'x'.repeat(32)+'\n']) {
+    secrets.groq=wrong;
+    assert.equal(validGroqKey(wrong),false);
+    assert.equal(voiceRoute(),'');
+    await assert.rejects(hear(Buffer.from('OggS'),'audio/ogg'));
+  }
+  assert.equal(voice.length,0);
+}));
+
 test('WhatsApp → Groq получает только звук после согласия, DeepSeek 1214 отвечает по тексту',()=>speechFixture(async({voice,deep,expected})=>{
   assert.match(biz.consentPrompt('uk'),/Groq.*OpenUncensored/);
   const msg=waVoice();

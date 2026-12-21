@@ -218,6 +218,7 @@
           </div>
           <div>
             <p class="off">Создайте <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">отдельный ключ Groq для CRM</a> и вставьте его сюда.</p>
+            <p hidden id="groqNeedsKey" class="error" role="status">Прежний ключ не подходит по формату. Для голосовых с OpenUncensored вставьте новый ключ Groq.</p>
             <form class="off" data-action="groqKey">
               <input name="key" type="password" placeholder="gsk_…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Ключ Groq для CRM" maxlength="484" required>
               <button class="primary">Подключить голос</button>

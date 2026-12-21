@@ -102,6 +102,7 @@ export function modelControls(state,redraw) {
       const initial=suggested?{model:suggested.id,effort:'auto'}:s;
       workHint(s,revision!==saved?initial:{model:work.value,effort:level.value});
       saved=revision;
+      $('groqNeedsKey').hidden=!s.groqNeedsKey;
       $('groqStatus').textContent=s.groqStatus || 'Ключ сохранён. Проверка при первом голосовом.';
       $('openStatus').textContent=s.openVerified?'Ключ проверен':'Ключ сохранён. Проверка при первом сообщении.';
       for (const provider of ['openuncensored','deepseek']) {

@@ -16,7 +16,7 @@ const store = await import('./store.mjs');
 lockDataDirectory(store.DIR);
 const {advertLink}=await import('./business.mjs');
 const { clients, leads, messages, questions, rules, save, saveSecrets, secrets, stages, state, t, users } = store;
-const { models, efforts, providers, defaultModel, currentModel, selectModel, hasKey, withModel }=await import('./models.mjs');
+const { models, efforts, providers, defaultModel, currentModel, selectModel, hasKey, validGroqKey, withModel }=await import('./models.mjs');
 const { asks, openCheck, groqCheck, checkKey, cleanSteps, copyOut, hear, VOICE_BYTES, currency, ModelError, PLAN_MAX } = await import('./brain.mjs');
 const { ALL_KINDS, MODES } = await import('./mode.mjs');
 const auth = await import('./auth.mjs');
@@ -128,7 +128,9 @@ async function view(me, requestedChat, knownHistory) {
     testUsage:me.role==='owner' ? testUsage : undefined,
     llmUsage:me.role==='owner' ? state.llmUsage : undefined,
     models,efforts,providers,model:defaultModel().id,effort:defaultModel().effort,
-    hasGroq:!!secrets.groq,groqStatus:me.role==='owner' && secrets.groq ? groqCheck.status : undefined,
+    hasGroq:validGroqKey(secrets.groq),
+    groqNeedsKey:me.role==='owner' && !!secrets.groq && !validGroqKey(secrets.groq),
+    groqStatus:me.role==='owner' && validGroqKey(secrets.groq) ? groqCheck.status : undefined,
     hasDeepseek:!!secrets.deepseek,hasOpen:!!secrets.openuncensored,openVerified:openCheck.available,
     settings: { remind: state.remind, nudges: state.nudges, dayFrom: state.dayFrom, dayTo: state.dayTo, zone: state.zone, currency: state.currency, photos: state.photos },
     service: { ...serviceState(), callbacks: state.mode==='hiring' ? (await store.callbacks.due()).length : 0 }, db: store.dbStatus(), bot: { ...bot, saved: Boolean(secrets.telegram) },
@@ -334,7 +336,7 @@ const owner = {
     Object.assign(openCheck,{at:0,available:false,model:''});
   },
   groqKey({key}) {
-    if (typeof key!=='string' || !/^gsk_[a-zA-Z0-9_-]{20,480}$/.test(key.trim())) throw new UserError('Проверьте ключ Groq. Он начинается с gsk_.');
+    if (typeof key!=='string' || !validGroqKey(key.trim())) throw new UserError('Проверьте ключ Groq. Он начинается с gsk_.');
     changeVoiceKey(key.trim());
   },
   forgetGroqKey() { changeVoiceKey(); },

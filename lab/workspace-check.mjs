@@ -4,7 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, writeFile, copyFile, readdir, symlink, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, copyFile, readdir, symlink, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +27,8 @@ try {
   const port=sock.address().port, base='http://127.0.0.1:'+port;
   await new Promise(resolve=>sock.close(resolve));
   const env={HOME:cwd,PORT:String(port),SELLER_DATA:join(cwd,'data')};
+  await mkdir(env.SELLER_DATA,{mode:0o700});
+  await writeFile(join(env.SELLER_DATA,'secrets.json'),JSON.stringify({groq:'legacy-wrong-format'}),{mode:0o600});
   await writeFile(join(cwd,'no-network.mjs'),`
     import { setTimeout as wait } from 'node:timers/promises';
     let truncate=true;
@@ -140,9 +142,13 @@ try {
   await page.goto(base+'/#setup/voice');
   await visible('#stepGroq form input');
   assert.equal(await page.$eval('#stepGroq',x=>{const b=x.getBoundingClientRect();return b.top>=0 && b.bottom<=innerHeight;}),true);
+  await visible('#groqNeedsKey');
+  assert.equal((await state()).hasGroq,false);
+  assert.ok(!JSON.stringify(await state()).includes('legacy-wrong-format'));
   await page.type('#stepGroq input','gsk_'+'a'.repeat(27));
   await page.click('#stepGroq form button');
   await visible('#stepGroq [data-do=forgetGroqKey]');
+  assert.equal(await page.$eval('#groqNeedsKey',e=>e.hidden),true);
   assert.match(await page.$eval('#groqStatus',e=>e.textContent),/первом голосовом/);
   assert.equal((await state()).model,first);
   assert.equal(await page.$eval('#stepGroq input',e=>e.value),'');

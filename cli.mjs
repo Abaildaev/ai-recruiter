@@ -2,6 +2,7 @@
 // Команды настройки бота. Ими пользуется Hermes: владелец говорит голосом, Hermes вызывает нужную команду.
 // Данные диалога доступны по запросу только после включения разбора владельцем CRM.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHmac, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -20,6 +21,7 @@ const HELP = `CRM · ИИ-рекрутёр (hiring) и ИИ-продавец (sa
 Команды:
   mode hiring|sales           чем занимается бот
   status                      всё ли работает
+  groq-key                    подключить голос с входом владельца в терминале
   secrets                     ввести ключи скрытно (только в терминале сервера, не в чате)
   business                    проверка рабочего аккаунта и код подключения
   business verify             обновить права Telegram Business
@@ -111,30 +113,31 @@ async function withFeed(action, body) {
   return items.map((m) => (m.proposal && m.waiting ? `${m.text}\n[предложение ${m.proposal}: yes ${m.proposal} или no ${m.proposal}]` : m.text)).join('\n\n') || 'Готово.';
 }
 
-function hidden(label) {
+function hidden(label,trim=true) {
   return new Promise((resolve, reject) => {
     const input = process.stdin;
     if (!input.isTTY) { reject(new Stop('Ключи вводятся только вручную, в терминале сервера.')); return; }
-    process.stdout.write(`${label}: `);
     let value = '';
     input.setRawMode(true);
     input.resume();
     input.setEncoding('utf8');
     const onData = (part) => {
       for (const ch of part) {
-        if (ch === '\u0003') { input.setRawMode(false); process.stdout.write('\n'); process.exit(1); }
+        if (ch === '\u0003' || ch === '\u0004') { input.off('data',onData); input.setRawMode(false); input.pause(); process.stdout.write('\n'); reject(new Stop('Ввод отменён.')); return; }
         if (ch === '\r' || ch === '\n') {
           input.off('data', onData);
           input.setRawMode(false);
           input.pause();
           process.stdout.write('\n');
-          resolve(value.trim());
+          resolve(trim?value.trim():value);
           return;
         }
         if (ch === '\u007f') value = value.slice(0, -1); else if (ch >= ' ') value += ch;
       }
     };
     input.on('data', onData);
+    // Показываем приглашение только после отключения эха, даже при быстрой вставке.
+    process.stdout.write(`${label}: `);
   });
 }
 
@@ -159,7 +162,41 @@ const handoff = async action => {
   const chat=await desk(action,{ref:text});
   return 'Чат '+chat.ref+' · '+(chat.paused ? 'Ведёт сотрудник' : !chat.automation ? 'Чат возвращён, действует общая пауза' : chat.needsConsent ? 'Ожидается согласие. ИИ пока не отвечает' : 'ИИ ответит на следующее разрешённое входящее');
 };
+// Для старой команды groq-key подтверждаем вход владельца отдельно.
+// У ключа Hermes нет прав выбирать, куда отправлять записи собеседников.
+async function groqKey() {
+  if (args.length || !process.stdin.isTTY || !process.stdout.isTTY)
+    throw new Stop('Вводите ключ в CRM → Настройки → Голосовые или запустите groq-key без аргументов в личном терминале.');
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(URL_)) throw new Stop('Проверьте порт CRM.');
+  const nonce=randomBytes(16).toString('hex');
+  const expected=createHmac('sha256',key()).update('install:'+nonce).digest('hex');
+  const proof=await fetch(URL_+'/api/instance',{headers:{'x-seller-probe':nonce},redirect:'error',signal:AbortSignal.timeout(4000)})
+    .then(r=>r.ok?r.json():null).catch(()=>null);
+  if (!proof?.ready || proof.proof!==expected) throw new Stop('Не удалось подтвердить локальную CRM. Проверьте запуск программы.');
+  let cookie;
+  async function post(action,body) {
+    const headers={Origin:URL_,'Content-Type':'application/json'};
+    if (cookie) headers.Cookie=cookie;
+    const r=await fetch(URL_+'/api/'+action,{headers,method:'POST',body:JSON.stringify(body),
+      redirect:'error',signal:AbortSignal.timeout(10000)}).catch(()=>null);
+    if (!r) throw new Stop('Нет связи с локальной CRM.');
+    if (!r.ok) throw new Stop((await r.json().catch(()=>null))?.error || 'CRM отклонила запрос.');
+    await r.body?.cancel().catch(()=>{});
+    return r;
+  }
+  const login=await hidden('Логин владельца CRM (ввод скрыт)');
+  const password=await hidden('Пароль владельца CRM (ввод скрыт)',false);
+  const res=await post('login',{login,password});
+  cookie=res.headers.get('set-cookie')?.match(/^sid=[\w-]{20,100}(?=;)/)?.[0];
+  if (!cookie) throw new Stop('Не удалось войти в CRM.');
+  try {
+    await post('groqKey',{key:await hidden('Отдельный ключ Groq для CRM (ввод скрыт)')});
+    return 'Ключ Groq сохранён. При выборе OpenUncensored проверим его на первом голосовом.';
+  } finally { await post('logout',{}).catch(()=>{}); }
+}
+
 const run = {
+  'groq-key':groqKey,
   async business() {
     const action=args[0] || 'status';
     must(['status','verify','approve','forget'].includes(action),'Доступно status, verify, approve или forget.');

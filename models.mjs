@@ -23,8 +23,9 @@ export const currentModel=()=>scope.getStore()?.choice || defaultModel();
 export const hasKey=(m=currentModel())=>!!secrets[m.provider];
 // Голос у прямого DeepSeek остаётся у него. Groq получает только звук
 // для маршрута OpenUncensored, когда владелец CRM отдельно его включил.
+export const validGroqKey=key=>typeof key==='string' && /^gsk_[a-zA-Z0-9_-]{20,480}$/.test(key);
 export const voiceRoute=(m=currentModel())=>m.voice?'deepseek':
-  m.provider==='openuncensored' && secrets.groq?'groq':'';
+  m.provider==='openuncensored' && validGroqKey(secrets.groq)?'groq':'';
 export const consentProvider=()=>voiceRoute(defaultModel())==='groq'?'openuncensored+groq':defaultModel().provider;
 
 // Выбор в чате действует только на этот запрос, включая все попытки и разбор фото.
