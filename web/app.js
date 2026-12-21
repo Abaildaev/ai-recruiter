@@ -322,8 +322,8 @@ function overviewStatus(s,known) {
   const wa=u.whatsapp?.online && u.whatsapp.confirmed;
   const profile=tg || wa;
   const ai=s.hasKey && !u.modelError;
-  const available=ai && known && !u.hold && (tg && b.active || wa && u.whatsapp.active);
-  const title=!u.automation?'На паузе':u.hold?'Проверьте вакансию':available?'На связи':'Не готов';
+  const available=ai && known && (tg && b.active || wa && u.whatsapp.active);
+  const title=!u.automation?'На паузе':available?'На связи':'Не готов';
   return {ai,available,watch,profile,tg,wa,title};
 }
 async function openStage(key) {
@@ -350,7 +350,7 @@ function drawStart(s) {
       ['Hermes',st.watch?'Проверка в '+clock(u.lastWatch):u.lastWatch?'Проверка устарела':'Нет проверок',st.watch,'stepHermes']
     ];
     block('pulse',indicators,()=>indicators.map(([name,value,ok,id])=>{
-      const x=button('',()=>name==='Рекрутёр' && u.hold?goKnow('vacancy'):setupStep(id),'signal');
+      const x=button('',()=>setupStep(id),'signal');
       x.append(el('span','dim',name),el('strong',ok?'positive':'',value));
       x.title=name+' · '+value+' · Открыть настройки';
       return x;
@@ -368,7 +368,7 @@ function drawStart(s) {
   }
   const steps = [
     [hiring()?st.ai:s.hasKey, 'Подключить модель ИИ', 'Выберите OpenUncensored или DeepSeek и сохраните модель бота.', () => setupStep(modelStep)],
-    [known && !u.hold, u.hold?'Исправить условия вакансии':'Собрать базу знаний в чате', u.hold?'Приглашения остановлены. Проверьте оформление.':'Обсудите условия с помощником и подтвердите записи.', () => { if(u.hold)return goKnow('vacancy'); openTab('teach'); studioView('talk'); }],
+    [known, 'Собрать базу знаний в чате', 'Обсудите условия с помощником и подтвердите записи.', () => { openTab('teach'); studioView('talk'); }],
     [known && s.hasKey && s.test.some(m => m.role === 'assistant' && !m.owner && !m.failed), 'Проверить ответы', 'Попробуйте задать вопрос в тестовом чате.', () => { openTab('teach'); studioView('try'); }],
     [hiring()?st.profile:s.bot.saved, hiring()?'Подключить WhatsApp или Telegram':'Подключить Telegram', hiring()?'Выберите канал для откликов и подтвердите профиль.':'Сначала добавьте токен бота CRM.', () => setupStep(hiring()?s.bot.saved && !u.whatsapp?.mode?'stepBusiness':'stepWhatsApp':'stepBot')],
     ...(hiring()?[
@@ -1119,7 +1119,7 @@ function drawOwner(s) {
   $('botState').classList.toggle('live', Boolean(live));
   $('botState').textContent = !s.service.automation ? 'Автоответы на паузе' : live && s.service.channel.active ? 'Рабочий Telegram подключён' : live ? `Бот на связи: @${s.bot.username}` : !s.hasKey ? 'Бот не отвечает: нет ключа модели' : !s.bot.saved ? 'Бот не подключён к Telegram' : s.bot.error ? 'Бот не отвечает: ошибка Telegram' : !setupDone ? t`Нужны данные о товаре. Вопросы получит менеджер.` : 'Бот подключается…';
   if (hiring() && live && current.wa) $('botState').textContent=current.tg?'WhatsApp и Telegram на связи':s.whatsapp.pilot?'WhatsApp · тестовый режим':'WhatsApp подключён';
-  if (hiring() && !live) $('botState').textContent=!s.service.automation?'Автоответы на паузе':s.service.hold?'Проверьте условия вакансии':!current.ai?'Проверьте модель ИИ':!setupDone?'Добавьте вакансию':s.whatsapp?.mode?'WhatsApp · '+waLabel(s.whatsapp):!s.bot.saved?'Подключите канал связи':!s.service.online?'Нет связи с Telegram':accountLabels[s.service.channel.status];
+  if (hiring() && !live) $('botState').textContent=!s.service.automation?'Автоответы на паузе':!current.ai?'Проверьте модель ИИ':!setupDone?'Добавьте вакансию':s.whatsapp?.mode?'WhatsApp · '+waLabel(s.whatsapp):!s.bot.saved?'Подключите канал связи':!s.service.online?'Нет связи с Telegram':accountLabels[s.service.channel.status];
   if (s.whatsapp?.status==='demo') $('botState').textContent='WhatsApp · тест для одного номера до '+time(s.whatsapp.demoUntil);
   $('spent').textContent = `Подключён. Потрачено примерно $${s.spent.toFixed(4)}`;
   $('storageText').textContent = s.db.kind === 'supabase' ? 'Данные хранятся в Supabase.' : 'Локальная база работает. Supabase можно подключить позже через Hermes или здесь.';

@@ -1,4 +1,3 @@
-import { unsafeOffer, holdReason } from './dialogue.mjs';
 // Привязывается ровно один рабочий профиль. Telegram и CRM проверяют право
 // ответа независимо. Неизвестному подключению никогда не выдаём доступ автоматически.
 import { createHash, randomBytes } from 'node:crypto';
@@ -68,7 +67,6 @@ export function checkedPolicy(policy, {allowInline=false}={}) {
   if (!hasKey(defaultModel()) || !rules.all().some(r=>r.kind==='vacancy' && !r.demo)) {
     throw new DbError('Подключите '+providers[defaultModel().provider]+' и добавьте подтверждённую вакансию.');
   }
-  if (unsafeOffer(rules.all())) throw new DbError(holdReason);
   if (allowInline && (policy==null || policy==='' || policy===WHATSAPP_NOTICE)) return WHATSAPP_NOTICE;
   let url;
   try { url=new URL(String(policy)); } catch {}
@@ -131,7 +129,7 @@ export function advertLink(code,botName,lang="ru",wa=false) {
   if (state.mode!=='hiring') return botName?`https://t.me/${botName}?start=${code}`:'';
   const b=businessState();
   if ((!wa && (!b.active || !/^[a-z0-9_]{4,32}$/i.test(b.username||''))) || !/^s_[a-f0-9]{10}$/i.test(code) ||
-    unsafeOffer(rules.all()) || !hasKey(defaultModel()) || !rules.all().some(r=>r.kind==='vacancy'&&!r.demo)) return '';
+    !hasKey(defaultModel()) || !rules.all().some(r=>r.kind==='vacancy'&&!r.demo)) return '';
   const msg=lang==='uk'?`Вітаю! Цікавить робота водієм на пасажирських рейсах. [${code}]`:`Здравствуйте! Интересует работа водителем на пассажирских рейсах. [${code}]`;
   const base=wa ? 'https://wa.me/'+state.whatsapp.account : 'https://t.me/'+b.username;
   return `${base}?text=${encodeURIComponent(msg)}`;

@@ -559,6 +559,20 @@ test('Если первым сообщением был запрос сотру�
   assert.equal(requests.length,1);
 });
 
+test('Telegram Business · текст вакансии не отключает профиль и ссылки для отклика',async()=>{
+  const rule=await rules.add('rule','Оформления нет, работаем без договора.');
+  try {
+    await authorize();
+    assert.ok(business.advertLink('s_abcdef0123','company_test').startsWith('https://t.me/'));
+    respond=()=>({reply:rule.text});
+    await incoming('Оформление есть?');
+    await incoming('Согласен');
+    await settle();
+    assert.equal(requests.length,1);
+    assert.ok(texts().at(-1).body.text.includes(rule.text));
+  } finally {await rules.remove(rule.id);}
+});
+
 test('Рабочие ссылки по языкам и источник только после согласия, без метки в DeepSeek',async()=>{
   const code='s_abcdef0123';
   state.sources=[{name:'Группа',code}];

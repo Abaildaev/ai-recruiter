@@ -715,6 +715,22 @@ test('Тест по QR работает с LID и отключается вру�
   assert.ok(!await clients.get(id));
 });
 
+test('WhatsApp · подключение, ссылка и прямой ответ при указанном варианте оформления',async()=>{
+  const rule=await rules.add('rule','Оформления нет, трудовой договор не подписываем.');
+  try {
+    await cloud();
+    assert.ok(biz.advertLink(state.sources[0].code,'','ru',true).startsWith('https://wa.me/'));
+    model=()=>({reply:rule.text});
+    await incoming('Какие условия оформления?');
+    assert.equal(calls.length,0);
+    await incoming('Согласен');
+    assert.equal(calls.length,1);
+    assert.ok(outgoing.at(-1).text.body.includes(rule.text));
+    await incoming('Не пишите мне больше');
+    assert.equal(calls.length,1);
+  } finally {await rules.remove(rule.id);}
+});
+
 test('WhatsApp · 1214 видит свою историю, экономный маршрут и кэш сохраняются только в CRM',async()=>{
   const saved=globalThis.fetch;
   const {openCheck}=await import('../brain.mjs');

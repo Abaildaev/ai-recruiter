@@ -7,7 +7,7 @@ import {mkdtemp,readFile,rm,writeFile,cp,symlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
-import {chatLanguage,language,holdMessage,preferences,replyIssue,unsafeOffer} from '../dialogue.mjs';
+import {chatLanguage,language,preferences,replyIssue} from '../dialogue.mjs';
 import {cases,vacancy,terms} from '../lab/cases.mjs';
 import {probes,review} from '../lab/probes.mjs';
 import {renderReport} from '../lab/view.mjs';
@@ -19,6 +19,7 @@ process.env.DEEPSEEK_BASE_URL='https://model.invalid';
 process.env.TELEGRAM_BASE_URL='https://telegram.invalid';
 delete process.env.DEEPSEEK_DAILY_REQUESTS;
 const db=await import('../store.mjs'),core=await import('../core.mjs');
+const {serviceState}=await import('../operations.mjs');
 const {askRecruiter,askReminder}=await import('../brain.mjs');
 const {rules,clients,reminders,questions,leads}=db;
 await db.open();
@@ -184,19 +185,27 @@ test('Готовность водителя не подтверждает вые
   assert.deepEqual(await leads.of(id),[]);
 });
 
-test('При риске в описании вакансии остановлены и приглашение, и напоминание',async()=>{
-  assert.equal(unsafeOffer([{kind:'rule',text:'Без договора не работаем.'}]),false);
-  assert.equal(unsafeOffer([{kind:'rule',text:'Без оформления выезд невозможен.'}]),false);
-  const unsafe=await rules.add('vacancy','Работа водителем без договора.');
+test('Формулировка вакансии не останавливает разговор, другие вакансии или напоминания',async()=>{
+  const info=await rules.add('vacancy','Вторая вакансия. По ней оформления нет, работаем без договора.');
+  const id='81005';
   try {
-    await core.clientMessage('81005','А когда можно начинать?');
-    assert.ok(sent.at(-1).includes(holdMessage));
-    assert.equal((await questions.open('81005')).length,1);
-    const result=await askReminder(context('Рассматриваю работу'),{kind:'nudge'});
-    assert.ok(result.stop && result.decision==='skip');
-    assert.equal(asked.length,0);
-    assert.deepEqual(await reminders.waiting('81005'),[]);
-  } finally {await rules.remove(unsafe.id);}
+    assert.ok(!serviceState().hold);
+    draft=()=>({reply:'По второй вакансии оформления нет, работаем без договора.'});
+    await core.clientMessage(id,'Есть ли договор по второй вакансии?');
+    assert.match(sent.at(-1),/работаем без договора/);
+    assert.equal(asked.length,1);
+    assert.ok(asked[0][0].content.includes(info.text));
+    assert.equal((await questions.open(id)).length,0);
+    draft=()=>({reply:'Какой график вам удобен?'});
+    const result=await askRecruiter(context('Интересует первая вакансия.'));
+    assert.equal(result.reply,'Какой график вам удобен?');
+    draft=()=>({decision:'send',reply:'Какие условия хотите обсудить?'});
+    const next=await askReminder(context('Рассматриваю работу'),{kind:'nudge',step:0,about:'Вопросы об условиях'});
+    assert.equal(next.decision,'send');
+    assert.equal(next.reply,'Какие условия хотите обсудить?');
+    assert.equal(asked.length,3);
+    assert.equal(notices.length,0);
+  } finally {await rules.remove(info.id);}
 });
 
 test('Различаются брутто и нетто, просьба о документах и предупреждение, допуск и пожелание',()=>{
@@ -285,9 +294,34 @@ test('Две попытки не на том языке приводят к ут
   assert.equal(result.followUp,null);
 });
 
-test('Условия официального оформления проверяются и на украинском',()=>{
-  for (const text of ['Робота водієм без договору','Договір не потрібен','Договор не заключаем','Нелегальні перевезення']) {
-    assert.ok(unsafeOffer([{kind:'vacancy',text}]),text);
+test('Ответ по условиям вакансии может прямо назвать отсутствие договора на русском и украинском',async()=>{
+  for (const [question,statement] of [
+    ['Какое оформление?', 'Оформления нет, трудовой договор не подписываем.'],
+    ['Какое оформление?', 'Оформления нет, работаем без договора.'],
+    ['Какое оформление?', 'Работа без оформления. Договор не заключаем.'],
+    ['Чи є оформлення?', 'Оформлення немає, трудовий договір не підписуємо.'],
+    ['Чи є договір?', 'Робота водієм без договору.'],
+  ]) {
+    const fact=await rules.add('rule',statement);
+    try {
+      draft=()=>({reply:statement});
+      const n=asked.length, answer=await askRecruiter(context(question));
+      assert.equal(asked.length,n+1,statement);
+      assert.equal(answer.reply,statement);
+      assert.ok(!answer.ask);
+    } finally {await rules.remove(fact.id);}
   }
-  assert.equal(unsafeOffer([{kind:'rule',text:'Без договору не працюємо.'}]),false);
+});
+
+test('Упоминание спорной формулировки в другой записи не меняет ответы на обычные вопросы',async()=>{
+  for (const phrase of ['Нелегальные перевозки запрещены.', 'Без договора не работаем.', 'Без оформлення не виїжджаємо.']) {
+    const fact=await rules.add('rule',phrase);
+    try {
+      draft=()=>({reply:'Что вас интересует в первую очередь?'});
+      const n=asked.length;
+      const answer=await askRecruiter(context('Меня интересуют вакансии.'));
+      assert.equal(asked.length,n+1);
+      assert.equal(answer.reply,'Что вас интересует в первую очередь?');
+    } finally {await rules.remove(fact.id);}
+  }
 });

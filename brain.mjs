@@ -1,7 +1,7 @@
 // Всё, что касается модели: запросы к провайдерам, роли и проверка цен.
 import { countModelCall, feed, M, rules, saveSoon, secrets, stages, state } from './store.mjs';
 import { ALL_KINDS } from './mode.mjs';
-import { chatLanguage,language,holdUA,conversationGuide, continueChat, holdMessage, holdReason, preferences, replyIssue, unsafeOffer } from './dialogue.mjs';
+import { chatLanguage,language,conversationGuide, continueChat, preferences, replyIssue } from './dialogue.mjs';
 import { applicantEvidence, formChoice, refusedForm } from './applicant.mjs';
 import { followPurpose } from './followups.mjs';
 import { after } from './web/words.mjs';
@@ -598,7 +598,7 @@ export const ofShop = (before = '') => (state.shop === UNNAMED ? '' : `${before}
 export const ABOUT_VACANCY = /ваканси|^(?!.*(?:прошл|прежн|занима|руковод|работал|предыдущ|последн|текущ|нынешн|бывш|стаж|опыт)).*должност/i; // пункт анкеты «какая вакансия»
 export const label = (text) => text.split(':')[0].trim().slice(0, 60); // «Стаж: от 3 лет» → «Стаж»
 
-const recruiterPrompt = () => `Ты — ИИ-помощник по найму в компании. Ты переписываешься с кандидатом на официальную работу в пассажирских перевозках по Европе. Не предполагай тип транспорта, категорию, маршруты, оплату или график. Всё это должен подтвердить владелец в обучении.
+const recruiterPrompt = () => `Ты — ИИ-помощник по найму в компании. Ты переписываешься с кандидатом на работу в пассажирских перевозках по Европе. Не предполагай тип транспорта, категорию, маршруты, оплату или график. Всё это должен подтвердить владелец в обучении.
 
 ${conversationGuide}
 
@@ -865,7 +865,6 @@ const plea = (text) => { const last = sentences(text).at(-1) || ''; return NUMBE
 export async function askRecruiter(context, access) {
   const { client, history, openQuestions, lead, past, planned } = context;
   const uk=chatLanguage(history,client)==='uk';
-  if (unsafeOffer(rules.all())) return {reply:uk?holdUA:holdMessage,ask:holdReason,complete:false,followUp:null,remind:null};
   const preference=preferences(lastText(history)), noForm=refusedForm(history,client);
   const breakTime=preference.later || preference.thinking || preference.declines || preference.noContact;
   const canCollect=!noForm && !breakTime;
@@ -1030,7 +1029,6 @@ export const verdictOf = (answers) => (answers.some((a) => a.fits === 'no') ? 'n
 const WHO = () => (hiring() ? { one: 'Кандидат', stuck: 'не закончив анкету', done: 'нашёл другую работу', fact: 'назови один факт из данных, который отвечает на то, что ему было важно, лучше тот, которого он ещё не слышал' }
   : { one: 'Клиент', stuck: 'не заказав', done: 'купил в другом месте', fact: 'помоги с выбором: назови один факт из данных, который ему пригодится' });
 export async function askReminder(context, reminder, { force = false, last = false, now = Date.now(), access } = {}) {
-  if (hiring() && unsafeOffer(rules.all())) return {decision:'skip',stop:true,why:holdReason};
   const { one, stuck, done, fact } = WHO(), step = reminder.kind === 'nudge' ? state.nudges[reminder.step] : null, heard = context.history.filter((m) => m.role === 'user').at(-1)?.at;
   const decide = reminder.kind === 'nudge' && !force, quiet = Math.max(1, Math.round((now - (heard || now)) / 3600000));
   const stopped = context.history.filter((m) => m.role === 'assistant').at(-1)?.content.split(/(?<=[.!?…])\s+|\n/).filter((x) => x.trim().endsWith('?')).at(-1)?.trim() || '';

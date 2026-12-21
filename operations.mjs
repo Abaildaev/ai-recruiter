@@ -1,6 +1,5 @@
 // Сводки и контроль качества не включают текст. Владелец может отдельно
 // разрешить Hermes разбирать выбранные переписки через review.
-import { unsafeOffer, holdReason } from './dialogue.mjs';
 import { callbacks, clients, DbError, diagnostics, rules, save, secrets, state, leads, messages, questions, reminders } from './store.mjs';
 import { automation, inOrder, interruptReminder, modelHealth, ownerSays, processing, release, takeOver } from './core.mjs';
 import { defaultModel, hasKey, providers } from './models.mjs';
@@ -26,7 +25,6 @@ export function serviceState() {
   const checked=m.provider==='deepseek'?balanceCheck:openCheck.model===m.id?openCheck:{at:0,available:false};
   return {
     channel:businessState(), whatsapp:waState(), automation:state.automation, reports:state.reports,
-    hold:state.mode==='hiring' && unsafeOffer(rules.all()),
     modelError:(modelHealth.failure>modelHealth.success && Date.now()-modelHealth.failure<30*MIN) ||
       (!checked.available && checked.at>modelHealth.success),
     modelChecked:Math.max(checked.available?checked.at:0,modelHealth.success),
@@ -47,7 +45,6 @@ async function health(now,fromWatch=false) {
   else if (secrets.telegram && (bot.status!=='on' || bot.error || !bot.lastPoll || now-bot.lastPoll>2*MIN)) problems.push('Нет связи с Telegram');
   if (bot.lastFailure && now-bot.lastFailure<15*MIN) problems.push('Ошибка обработки или отправки в Telegram за 15 минут');
   if (state.mode==='hiring') {
-    if (unsafeOffer(rules.all())) problems.push(holdReason);
     if (!fromWatch && !state.lastWatch) problems.push('Hermes ещё не запускал проверку. Проверьте расписание recruiter-watch.');
     else if (!fromWatch && now-state.lastWatch>15*MIN) problems.push('Hermes не проверял CRM более 15 минут.');
     if (!fromWatch && !state.automation) problems.push('Автоответы на паузе');
