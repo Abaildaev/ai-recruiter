@@ -879,3 +879,45 @@ test('Маркировка документов в тексте, старой и
     assert.ok(!(await messages.recent(id,10)).some(m=>m.content.includes('123')));
   } finally { state.photos=photos; }
 });
+
+test('Вставные слова и цитирование не меняют решение об остановке обработки',()=>{
+  for (const text of ['Удалите, пожалуйста, мои данные','Видаліть, будь ласка, мої дані',
+    'Я прошу вас прекратить обработку персональных данных', 'Прошу припинити обробку моїх даних',
+    'Я відкидаю пропозицію. Відкликаю надану раніше згоду', 'Отзываю ранее данное мною согласие']) {
+    assert.equal(business.choice(text,true),'stop',text);
+  }
+  for (const text of ['Не удаляйте мои данные','Не прекращайте обработку моих данных','Я не отзываю согласие']) {
+    assert.equal(business.erasureRequested(text),false,text);
+    assert.notEqual(business.choice(text,true),'stop',text);
+  }
+  for (const text of ['Как прекратить обработку моих данных?', 'Объясните фразу «Видаліть, будь ласка, мої дані».',
+    'Написано «Менеджер, удалите мои данные». Как это работает?']) {
+    assert.equal(business.choice(text,true),'human',text);
+    assert.equal(business.erasureRequested(text),false,text);
+  }
+});
+
+test('Голосовой отзыв в серии блокирует следующие вложения и текст до передачи чат-модели',async()=>{
+  await optIn();
+  const base=globalThis.fetch,calls=requests.length,sent=texts().length;
+  const photos=state.photos;
+  const loaded=[];
+  globalThis.fetch=async(url,req)=>String(url).endsWith('/tools/asr')
+    ? Response.json({text:'Видаліть, будь ласка, мої дані',duration_ms:1230}) : base(url,req);
+  const file=(kind,n)=>({kind,id:'part-'+n,from:n,seconds:2,load:async()=>{
+    loaded.push(n);
+    return Buffer.from('fixture');
+  }});
+  try {
+    state.photos=true;
+    await reminders.add(id,'asked','Позже',Date.now()+30000);
+    await core.clientMessage(id,[file('photo',901),file('voice',902),file('voice',903),{text:'Позже',from:904}]);
+  } finally { globalThis.fetch=base; state.photos=photos; }
+  assert.deepEqual(loaded,[902]);
+  assert.equal(requests.length,calls);
+  assert.equal(texts().length,sent);
+  assert.equal(business.authorized(await clients.get(id)),false);
+  assert.deepEqual(await reminders.waiting(id),[]);
+  assert.equal((await store.questions.open(id)).filter(q=>q.kind==='erasure').length,1);
+  assert.ok(!(await messages.recent(id,20)).some(m=>m.content.includes('Видаліть')));
+});

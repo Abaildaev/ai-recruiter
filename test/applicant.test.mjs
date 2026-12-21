@@ -48,3 +48,32 @@ test('Отказ остаётся в силе до явной просьбы в�
   assert.equal(refusedForm([user('Давайте заполним анкету.')],{no_form:true}),false);
   assert.equal(refusedForm([user('Давайте заповнимо анкету.')],{no_form:true}),false);
 });
+
+test('Упоминание будущего документа не подтверждает допуск к работе',()=>{
+  for (const text of ['Категорию D получу только через месяц','Сейчас учусь на D','У меня будет D','Категорію Д відкрию навесні','Категория D просрочена']) {
+    assert.equal(applicantEvidence([user(text)]).confirms('D',field),false,text);
+  }
+  for (const text of ['У меня уже есть D', 'Получил категорию D год назад', 'Категорія Д відкрита']) {
+    assert.equal(applicantEvidence([user(text)]).confirms('D',field),true,text);
+  }
+  assert.equal(applicantEvidence([user('Код 95 оформлю позже')]).confirms('Код 95','Код 95'),false);
+});
+
+test('Рабочая смена отличается от отпуска, поездки и звонка',()=>{
+  for (const text of ['Завтра уезжаю в отпуск','Завтра выйду на связь','Завтра перезвоню','Завтра піду у відпустку']) {
+    assert.equal(applicantEvidence([bot('Когда выйдете на работу?'),user(text)]).confirms('Завтра','Дата выхода'),false,text);
+  }
+  assert.ok(applicantEvidence([bot('Когда сможете выйти?'),user('Завтра')]).confirms('Завтра','Дата выхода'));
+  assert.ok(applicantEvidence([user('Можу вийти завтра')]).confirms('Завтра','Дата виходу'));
+  assert.ok(applicantEvidence([user('Приступлю в понедельник')]).confirms('В понедельник','Дата выхода'));
+});
+
+test('Явный отказ в конце реплики отменяет сбор анкеты',()=>{
+  for(const text of ['Я Иван. Анкету заполнять не надо.','Мне анкета не нужна','Не нужно передавать мою анкету',
+    'Анкету заповнювати не треба','Мені анкета не потрібна','Не треба створювати анкету']) {
+    assert.equal(formChoice(text),'decline',text);
+  }
+  for(const text of ['Не надо звонить, анкета уже есть','В анкете не нужно указывать домашний адрес']) {
+    assert.equal(formChoice(text),'',text);
+  }
+});

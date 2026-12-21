@@ -286,6 +286,13 @@ const work = {
 };
 
 const owner = {
+  async resolveErasure({id,question,confirmed},me) {
+    const client=await person(id);
+    if (confirmed!==true || !isWork(client.id)) throw new UserError('Подтвердите, что запрос выполнен по процедуре компании.');
+    const task=number(question,1,Number.MAX_SAFE_INTEGER,'Сначала выберите запрос.');
+    if (!await questions.resolveErasure(task,client.id,me.id)) throw new UserError('Запрос уже закрыт или недоступен.');
+    return core.card(client.id);
+  },
   openKey({key}) {
     const clean=need(key,'Вставьте ключ OpenUncensored.');
     if (!/^ou-[a-zA-Z0-9_.~-]{10,490}$/.test(clean)) throw new UserError('Проверьте ключ OpenUncensored. Он начинается с ou-.');

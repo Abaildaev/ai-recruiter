@@ -1,6 +1,6 @@
 // У каждого канала своя очередь повторов и свой таймер объединения сообщений.
 // Перехват и отзыв согласия проходят отдельно от очереди запросов к модели.
-import { businessUpdate } from './business-inbox.mjs';
+import { businessUpdate, forgetCandidate, handoffNotice } from './business-inbox.mjs';
 import { needsVerification } from './business.mjs';
 import { inbox, state } from './store.mjs';
 import * as core from './core.mjs';
@@ -32,6 +32,14 @@ export function createQueue(io) {
       prior.flush();
     }
     const wait = pending.get(id) || { parts: [], updates: [], epoch, handoff, consent };
+    if (person && !pending.has(id)) wait.control={
+      order:io.order,
+      async handoff(latest,action,erase) {
+        forgetCandidate(id);
+        await workIO.remove(id,null,null,action==='human'?latest:null);
+        await io.notify(latest,handoffNotice(action,erase));
+      },
+    };
     if (person && io.beginTyping && !pending.has(id)) {
       const subject={...person,handoff,automationEpoch:epoch};
       const started=io.beginTyping(person,()=>core.stillAssigned(subject));

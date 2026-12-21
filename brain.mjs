@@ -30,7 +30,8 @@ const ERRORS = {
 export class ModelError extends Error {
   constructor(code,model=currentModel()) {
     const ou=model.provider==='openuncensored';
-    const detail=code==='photo'?ERRORS.photo:ou && code===402?'Проверьте баланс OpenUncensored.':
+    const detail=code==='photo'?ERRORS.photo:ou && code==='long'?'Модель исчерпала лимит ответа. Попробуйте более короткий запрос или снизьте уровень рассуждений.':
+      ou && code===402?'Проверьте баланс OpenUncensored.':
       ou && code===400?'OpenUncensored отклонил запрос. Попробуйте уровень «Авто» или другую модель.':
       ERRORS[code]?.replace('DeepSeek',providers[model.provider]);
     super(detail || `${providers[model.provider]} ответил ошибкой ${code}.`);
@@ -103,7 +104,10 @@ async function callJson(messages, maxTokens, careful = false, access) {
   }
   const {effort,body}=reasoning(model,careful);
   const key=secrets[model.provider];
-  const budget=['high','max'].includes(effort)?Math.max(maxTokens,effort==='max'?16000:8000):maxTokens;
+  // У OpenUncensored рассуждения расходуют общий лимит. У короткого запроса
+  // иначе может закончиться весь бюджет ещё до первого символа ответа.
+  const minimum=effort==='max'?16000:effort==='high'?8000:ou?4096:0;
+  const budget=Math.max(maxTokens,minimum);
   let problem = 'format';
   const began = Date.now();
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -128,15 +132,19 @@ async function callJson(messages, maxTokens, careful = false, access) {
     }
     if (access?.signal.aborted) throw new ModelError('cancelled');
     if (res.status === 429 || res.status >= 500) { problem = res.status; continue; }
-    if (ou && key===secrets.openuncensored && (res.ok || [401,402,403].includes(res.status))) {
-      Object.assign(openCheck,{model:model.id,at:Date.now(),available:res.ok});
+    if (ou && key===secrets.openuncensored && [401,402,403].includes(res.status)) {
+      Object.assign(openCheck,{model:model.id,at:Date.now(),available:false});
     }
     if (!res.ok) throw new ModelError(res.status,model);
     if (!ou) addCost(data.usage);
     const choice = data.choices?.[0];
     if (choice?.finish_reason === 'length') throw new ModelError('long');
     const parsed = parseJson(choice?.message?.content || '');
-    if (parsed) { recordAnswer(model,effort); return parsed; }
+    if (parsed) {
+      if (ou && key===secrets.openuncensored) Object.assign(openCheck,{model:model.id,at:Date.now(),available:true});
+      recordAnswer(model,effort);
+      return parsed;
+    }
     problem = 'format';
   }
   throw new ModelError(problem,model);

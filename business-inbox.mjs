@@ -4,7 +4,7 @@ import { language } from './dialogue.mjs';
 import { advertSource,binding, connected, choice, erasureRequested, workId, waId, isWhatsApp, authorized, consentPrompt, routeProblem } from './business.mjs';
 import { reminderOptOut } from './followups.mjs';
 import { hideDocuments } from './brain.mjs';
-import { clients, inbox, messages, questions, reminders, save, state } from './store.mjs';
+import { ERASURE_TASK, clients, inbox, messages, questions, reminders, save, state } from './store.mjs';
 import { discardParts, inOrder, interruptReminder, silence, takeOver } from './core.mjs';
 
 const pending = new Map(), prompting = new Map();
@@ -27,8 +27,7 @@ export function protectiveRequest(text) {
   const action=choice(text,true);
   return ['stop','human'].includes(action) ? action : reminderOptOut(text) ? 'optout' : '';
 }
-const eraseTask='Кандидат просит удалить персональные данные. Проверьте запрос и выполните процедуру удаления.';
-const handoffNotice=(response,erase)=>erase ? eraseTask : response==='stop' ? 'Согласие отозвано. Автоматические ответы отключены.' : 'Кандидат просит сотрудника. Диалог на паузе.';
+export const handoffNotice=(response,erase)=>erase ? ERASURE_TASK : response==='stop' ? 'Согласие отозвано. Автоматические ответы отключены.' : 'Кандидат просит сотрудника. Диалог на паузе.';
 const exactTime = t => Number.isSafeInteger(t) && t>0 && t*1000<=Date.now()+60_000;
 const mediaOnly = p => p.kind ? [{kind:p.kind,id:p.id,mime:p.mime,name:p.name}] : [];
 const manualText = part => part.text || part.caption || 'Вложение';
@@ -121,7 +120,7 @@ export async function businessUpdate(update,io) {
       await messages.redact(id,[m.message_id]);
     }
     await io.remove(id,null,null,response==='human' ? person : null);
-    if (erase && !(await questions.open(id)).some(q=>q.text===eraseTask)) await questions.add(id,eraseTask);
+    if (erase) await questions.requestErasure(id);
     await clients.update(id,{business:meta,last_at:new Date()});
     await io.notify(person,handoffNotice(response,erase));
     return;

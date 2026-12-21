@@ -99,7 +99,7 @@ const failureKey=(connection,id,mid)=>JSON.stringify([connection,id,mid]);
 const failedNotice=(person,mid)=>earlyFailures.get(failureKey(person.business.connection,person.id,mid))>Date.now();
 function applyFailure(connection,id,mid) {
   return inOrder('wa-business',async()=>{
-    const person=await messages.waFailed(id,mid,connection);
+    const person=await messages.deliveryFailed(id,mid,connection);
     if (!person) return;
     forgetCandidate(id);
     interruptReminder(id);

@@ -404,15 +404,15 @@ function drawReport(r) {
   block('period', days, () => [7, 30, 90].map((n) => { const b = button(`${n} дней`, () => { days = n; loadReport(true); }, ''); b.setAttribute('aria-pressed', n === days); return b; }));
   const versus = (now, was, show) => (!was ? `в прошлый период: ${show(0)}` : now === was ? 'как в прошлый период' : `${now > was ? '+' : '−'}${show(Math.abs(now - was))} к прошлому периоду`);
   const old = r.before, share = r.clients ? Math.round((r.won / r.clients) * 100) : 0;
-  const stages = hiring() ? [['Написали', r.clients, old.clients], ['Заполнили анкету', r.leads, old.leads, 'от написавших'], ['Подошли', r.fit, old.fit, 'от анкет'], ['Вышли на линию', r.won, old.won, 'от подошедших']]
+  const stages = hiring() ? [['Написали', r.clients, old.clients], ['Заполнили анкету', r.leads, old.leads, 'от написавших'], ['Подошли', r.fit, old.fit, 'от анкет'], ['Вышли на линию', r.won, old.won, 'от анкет', r.leads]]
     : [['Написали', r.clients, old.clients], ['Оставили заявку', r.leads, old.leads, 'от написавших'], ['Оплатили', r.won, old.won, 'от заявок']];
   // Главная картинка: сколько людей доходит до каждого шага. Высота столбика — доля от всех написавших.
   block('path', [r, S.mode], () => {
     const top = el('div', 'stages'), wide = 100, gap = 34, high = 100, tall = (n) => (r.clients ? Math.max(n ? 3 : 1, (n / r.clients) * high) : 1);
     const road = svg('svg', { viewBox: `0 0 ${stages.length * wide} ${high}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
-    stages.forEach(([name, n, was, from], i) => {
+    stages.forEach(([name, n, was, from, base], i) => {
       const cell = el('div'), note = el('p', 'note_'), x = i * wide, h = tall(n);
-      if (from && r.clients) note.append(percent(n, stages[i - 1][1]), el('span', 'long', ` ${from}`), el('br'));
+      if (from && r.clients) note.append(percent(n, base ?? stages[i - 1][1]), el('span', 'long', ` ${from}`), el('br'));
       note.append(el('span', 'long', versus(n, was, number)));
       cell.append(el('p', 'name', name), el('p', 'value', number(n)), note);
       top.append(cell);
@@ -709,11 +709,26 @@ function drawPerson(c) {
     toggle.textContent=biz.revoked ? 'Согласие отозвано' : 'Ждать согласия';
     toggle.title=biz.request==='human' ? 'Сначала ответьте кандидату' : 'После нового входящего кандидат сможет подтвердить согласие на ИИ';
   }
+  const erasure=c.waiting.find(q=>q.kind==='erasure');
+  if (erasure && c.paused) {
+    toggle.disabled=true;
+    toggle.title='Ожидается проверка запроса на удаление данных';
+  }
   tools.append(toggle);
   head.append(back, face(c.title), name, tools);
 
   const facts = el('div', 'facts'), fact = (label, text) => { const box = el('div'); box.append(el('h3', '', label), el('p', '', text)); return box; };
-  facts.append(...c.waiting.map((q) => el('p', 'waits', `Ждёт ответа: ${q.text}`)),
+  if (erasure) {
+    const alert=el('div','waits',erasure.text);
+    if (S.me.role==='owner') alert.append(button('Подтвердить выполнение',async()=>{
+      if (!confirm('Вы уже выполнили запрос по процедуре компании? Кнопка только закроет задачу. Данные в CRM останутся без изменений.')) return;
+      const result=await post('resolveErasure',{id:c.id,question:erasure.id,confirmed:true});
+      if (result) drawPerson(result.result);
+    },'small'));
+    else alert.append(el('p','dim','Подтвердить выполнение может владелец CRM.'));
+    head.append(alert);
+  }
+  facts.append(...c.waiting.filter(q=>q.kind!=='erasure').map((q) => el('p', 'waits', `Ждёт ответа: ${q.text}`)),
     ...(c.phones.length ? [fact('Телефон', c.phones.join(', '))] : []), ...(c.note ? [fact('Заметка бота', c.note)] : []),
     ...nextTurn(c), ...(c.silent ? [el('p', 'dim', 'Первым бот сюда не пишет: так попросили.')] : []));
   if (hiring() && !c.leads.length && c.profile.length) { const deal = el('div', 'deal'), form = el('div', 'form'); form.append(...c.profile.map(formLine)); deal.append(el('b', '', `Анкета: ${Math.min(c.profile.length, S.asks)} из ${S.asks}`), form); facts.append(deal); }

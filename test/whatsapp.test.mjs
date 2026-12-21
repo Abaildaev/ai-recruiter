@@ -775,3 +775,43 @@ test('Действующий тест ИИ прерывается при зав�
   assert.equal(outgoing.length,2);
   assert.equal(wa.ownerSettings().status,'pending');
 });
+
+test('Проверка WhatsApp с OpenUncensored оставляет место для ответа после рассуждений',async()=>{
+  const {demoReply,openCheck}=await import('../brain.mjs');
+  const {withModel}=await import('../models.mjs');
+  const original=globalThis.fetch, previous=secrets.openuncensored, check={...openCheck};
+  const model='deepseek-v4.1-flash-1214-uncensored', token='ou-fixture-demo';
+  secrets.openuncensored=token;
+  Object.assign(openCheck,{at:0,available:false,model:''});
+  try {
+    let exhausted=true;
+    const calls=[];
+    globalThis.fetch=async(url,options)=>{
+      calls.push({url,authorization:options.headers.Authorization,...JSON.parse(options.body)});
+      const answer=exhausted?{finish_reason:'length',message:{content:''}}:
+        {finish_reason:'stop',message:{content:JSON.stringify({reply:'На связи'})}};
+      return Response.json({choices:[answer]});
+    };
+    const probe=effort=>withModel({model,effort},()=>demoReply('Привет'));
+    await assert.rejects(probe('auto'),/лимит ответа/);
+    assert.equal(openCheck.available,false);
+    exhausted=false;
+    for(const effort of ['low','auto','high','max']) {
+      assert.equal(await probe(effort),'На связи');
+      const body=calls.at(-1);
+      assert.equal(body.model,model);
+      assert.equal(body.url,'https://api.openuncensored.com/v1/chat/completions');
+      assert.equal(body.authorization,'Bearer '+token);
+      assert.equal(body.max_tokens,{low:4096,auto:4096,high:8000,max:16000}[effort]);
+      assert.equal(body.reasoning_effort,effort==='auto'?undefined:effort);
+      assert.equal(body.messages.length,2);
+      assert.ok(openCheck.available && openCheck.model===model);
+    }
+    assert.equal(calls.length,5);
+  } finally {
+    globalThis.fetch=original;
+    Object.assign(openCheck,check);
+    if (previous==null) delete secrets.openuncensored;
+    else secrets.openuncensored=previous;
+  }
+});

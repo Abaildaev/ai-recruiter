@@ -1,9 +1,9 @@
 // Логика бота: обучение, разговоры с людьми, анкеты и заявки, напоминания.
 // Учить бота может только владелец: сообщения клиентов попадают сюда другой дорогой (clientMessage).
-import { atomic, callbacks, clients, feed, leads, messages, proposals, questions, reminders, rules, save, secrets, stages, state, t, DbError, requestLimit } from './store.mjs';
+import { ERASURE_TASK, atomic, callbacks, clients, feed, leads, messages, proposals, questions, reminders, rules, save, secrets, stages, state, t, DbError, requestLimit } from './store.mjs';
 import { inference } from './models.mjs';
 import { ALL_KINDS } from './mode.mjs';
-import { canReplyUntil, isWork, isWhatsApp, waOnline, needsVerification, routeProblem, authorized } from './business.mjs';
+import { choice as businessChoice, erasureRequested, canReplyUntil, isWork, isWhatsApp, waOnline, needsVerification, routeProblem, authorized } from './business.mjs';
 import { preferences,language,chatLanguage } from './dialogue.mjs';
 import { formChoice } from './applicant.mjs';
 import { daytimeAt, nextSlot, noFollowUp, reminderOptOut } from './followups.mjs';
@@ -314,7 +314,7 @@ export function fixAnswer(messageId, text, origin) {
 }
 
 // Владелец или сотрудник пишет клиенту сам, слово в слово. Вернёт пустую строку или причину, почему не дошло.
-// question: на какой вопрос это ответ. Без него человек пишет в чат напрямую, и закрываются все вопросы.
+// Без question ответ закрывает обычные вопросы. Запрос об удалении требует отдельного подтверждения.
 export async function ownerSays(id, text, origin, author = '', files = [], question = 0) {
   try {
     if (isWhatsApp(id) && files.length) throw new DbError('Для WhatsApp отправьте текст или ответьте с рабочего телефона.');
@@ -347,6 +347,7 @@ export function ownerAnswer(questionId, text, origin, files = []) {
   return inOrder('owner', async () => {
     const question = await questions.get(Number(questionId));
     if (!question) return tellOwner('Этот разговор уже удалён.', { origin });
+    if (question.kind==='erasure') return tellOwner('Запрос на удаление требует отдельной проверки в CRM.',{origin});
     if (!question.open) return tellOwner('На этот вопрос уже ответили. Сообщение не отправлено.', { origin });
     await ownerSaid(text, question.client); // ответ одному человеку: в учёбу и в Hermes он не попадает
     if (await ownerSays(question.client, text, origin, '', files, question.id)) return undefined;
@@ -369,6 +370,9 @@ export async function release(id) {
   const person=await clients.get(id);
   if (!person) return null;
   if (!person.paused) return person;
+  if (isWork(id) && (await questions.open(id)).some(q=>q.kind==='erasure')) {
+    throw new DbError('Сначала проверьте запрос на удаление данных в карточке кандидата.');
+  }
   if (isWork(id) && !authorized(person)) {
     if (person.business?.revoked) throw new DbError('Согласие отозвано. Для возврата нужно новое согласие кандидата в рабочем чате.');
     if (person.business?.request==='human') throw new DbError('Кандидат ждёт сотрудника. Ответьте ему до запроса согласия на ИИ.');
@@ -503,13 +507,14 @@ async function transmit(client, message) {
       throw new DbError('WhatsApp сообщил об ошибке доставки. Проверьте чат.');
     }
   } catch (err) {
-    if (sending && isWhatsApp(client.id)) {
+    if (sending && isWork(client.id)) {
       // При немедленной ошибке канала нет внешнего ID. Сообщение остаётся в журнале
       // со статусом failed. Если его уже обработал webhook, повторной задачи не будет.
-      const person=await messages.waFailed(client.id,null,client.business.connection,message.id,client.handoff);
+      const person=await messages.deliveryFailed(client.id,null,client.business.connection,message.id,client.handoff);
       if (person) {
         interruptReminder(client.id);
-        await tellOwner('WhatsApp не подтвердил доставку. Проверьте чат и ответьте вручную.',{client:client.id});
+        const channel=isWhatsApp(client.id) ? 'WhatsApp' : 'Telegram';
+        await tellOwner(`${channel} не подтвердил доставку. Проверьте чат и ответьте вручную.`,{client:client.id});
       }
     } else if (err instanceof DbError) await messages.update(message.id,{cancelled:true});
     if (!isWork(client.id) && (err.code === 403 || (err.code === 400 && !message.owner))) await clients.update(client.id, { blocked: true }); // человек закрыл бота
@@ -544,7 +549,7 @@ export function discardParts(id,ids) {
 
 async function read(client, parts, blind) {
   let unclear = '', service = false, count = 0;
-  const lines = await Promise.all(parts.map(async (part) => {
+  const readPart = async (part) => {
     if (part.removed) return '';
     if (!part.kind) return part.text;
     if (!['voice', 'photo'].includes(part.kind)) return `📎 ${part.name || NAMES[part.kind] || 'файл'}${part.caption ? `\n${part.caption}` : ''}`;
@@ -561,6 +566,11 @@ async function read(client, parts, blind) {
       if (part.removed || (isWork(client.id) && !await stillAssigned(client))) return sign+' Вложение';
       const words = await withCandidateAccess(client, access => part.kind === 'voice'
         ? hear(file,'audio/ogg',access) : look(file,part.mime,part.caption,access));
+      if (part.removed) return '';
+      if (words && part.kind==='voice' && isWork(client.id)) {
+        const action=businessChoice(words,true);
+        if (action==='stop' || action==='human') return {action,erase:erasureRequested(words)};
+      }
       if (words) return `${sign} ${words}${caption}`;
     } catch (err) {
       if (err instanceof ModelError && err.code !== 'voice') service = true; // кончились деньги или нет связи: об этом узнает владелец
@@ -568,7 +578,18 @@ async function read(client, parts, blind) {
     }
     unclear ||= part.kind === 'voice' ? 'Не получилось разобрать голосовое. Напишите, пожалуйста, текстом.' : 'Не получилось открыть фото. Расскажите, пожалуйста, словами, что на нём.';
     return `${sign} (не удалось разобрать)${caption}`;
-  }));
+  };
+  const lines=[];
+  if (isWork(client.id) && !blind && parts.some(p=>p.kind==='voice')) {
+    // До проверки голосовых не отправляем фото на анализ. В исходной переписке
+    // сохраняем порядок частей. При отзыве оставшуюся серию не распознаём.
+    const order=parts.map((_,i)=>i).sort((a,b)=>Number(parts[b].kind==='voice')-Number(parts[a].kind==='voice'));
+    for (const i of order) {
+      const line=await readPart(parts[i]);
+      if (line?.action) return {protection:line};
+      lines[i]=line;
+    }
+  } else lines.push(...await Promise.all(parts.map(readPart)));
   const nothing = parts.every((p, i) => p.kind && !p.caption && /^\S+ \((?:не удалось|длинное)/u.test(lines[i]));
   return { lines, files: parts.filter((p) => p.kind).map(({ kind, id, mime, name }) => ({ kind, id, mime, ...(name ? { name } : {}) })), unclear: nothing && !service ? unclear : '' };
 }
@@ -600,6 +621,23 @@ export async function keepPaused(person,parts,updates) {
   if (saved) await messages.update(saved.id,{cancelled:true});
 }
 
+// Распознанная просьба проходит в очереди входящих канала. Не переписываем
+// сведения о более свежем сообщении и не сохраняем текст отзыва в истории.
+async function speechHandoff(client,protection,control) {
+  const id=client.id, order=control?.order || (isWhatsApp(id)?'wa-business':'tg-business');
+  return inOrder(order,async()=>{
+    const person=await clients.get(id), meta=person?.business;
+    if (!meta || meta.connection!==client.business.connection || meta.consent!==client.business.consent) return;
+    const {action,erase}=protection;
+    await takeOver(id);
+    if (erase) await questions.requestErasure(id);
+    const patch=action==='stop' ? {consent:0,revoked:Date.now()} : {};
+    await clients.update(id,{business:{...meta,...patch,request:action},last_at:new Date()});
+    if (control) return control.handoff(person,action,erase);
+    await tellOwner(erase ? ERASURE_TASK : 'Диалог приостановлен по просьбе кандидата.',{client:id});
+  });
+}
+
 // updates: номера входящих Telegram. Они вычёркиваются в тот же миг, когда сообщение записано в историю.
 export function clientMessage(id, input, updates = [], fence = {}) {
   interruptReminder(id);
@@ -612,7 +650,8 @@ export function clientMessage(id, input, updates = [], fence = {}) {
     const stopped = !isScenario(id) && (Boolean(routeProblem(client)) || epoch!==state.automationEpoch ||
       (fence.handoff != null && fence.handoff!==client.handoff));
     const limit = stopped || client.paused ? '' : await overLimit(id); // когда разговор ведёт сотрудник, модель не тратится
-    const { lines, files, unclear } = await read(client, typeof input === 'string' ? [{ text: input }] : input, Boolean(limit) || client.paused || stopped || missingOffer(id));
+    const { lines, files, unclear, protection } = await read(client, typeof input === 'string' ? [{ text: input }] : input, Boolean(limit) || client.paused || stopped || missingOffer(id));
+    if (protection) return speechHandoff(client,protection,fence.control);
     if (isWork(id)) {
       const current=await clients.get(id);
       if (!authorized(current) || current.business.consent!==client.business.consent) return;
@@ -1210,7 +1249,7 @@ export async function card(id) {
     ...client, title: who(client),
     business:isWork(id) ? {channel:isWhatsApp(id)?'whatsapp':'telegram',consent:authorized(client), lastIn:client.business?.lastIn,
       manualProblem:routeProblem(client,{manual:true}), request:client.business?.request, revoked:!!client.business?.revoked} : null,
-    automation:state.automation, waiting: (await questions.open(id)).map((q) => ({ id: q.id, text: showPhones(client, q.text) })),
+    automation:state.automation, waiting: (await questions.open(id)).map((q) => ({ id: q.id, kind:q.kind, text: showPhones(client, q.text) })),
     messages: (await messages.recent(id, 100)).map((m) => ({ ...m, content: showPhones(client, m.content) })),
     reminders: (await reminders.waiting(id)).filter((r) => state.remind || r.kind !== 'nudge' || r.step < 0).map((r) => ({ ...r, due: daylight(r), about: showPhones(client, r.about), why: showPhones(client, r.why) })), reminded: (await reminders.decided(id)).map((r) => ({ ...r, why: showPhones(client, r.why) })),
     leads: await Promise.all((await leads.of(id)).map(async (l) => ({ ...l, history: await leads.history(l.id) }))),

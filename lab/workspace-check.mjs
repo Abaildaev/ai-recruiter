@@ -42,6 +42,27 @@ try {
       return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
     };
   `);
+  // Два выхода по двум анкетам. У одной предварительная оценка ИИ не положительная.
+  // Сохраняем запрос на удаление в формате старой версии, затем открываем базу сервером.
+  await promisify(execFile)(process.execPath,['--input-type=module','-e',`
+    import {open,close,setMode,clients,leads,messages,questions,ERASURE_TASK} from './store.mjs';
+    import {workId} from './business.mjs';
+    import {setLead} from './core.mjs';
+    await open({pauseNew:true});
+    try {
+      await setMode('hiring');
+      for (const [peer,verdict] of [[50201,'yes'],[50202,'check']]) {
+        const id=workId(4700,peer);
+        await clients.ensure(id,{name:'Тестовый водитель '+peer});
+        await clients.update(id,{business:{account:4700,peer,connection:'offline',lastIn:Date.now(),revoked:Date.now()},paused:true});
+        await messages.receive(id,'Интересует работа');
+        const lead=await leads.add({client:id,name:'Водитель',contact:'в чате',items:'Категория D',
+          verdict,answers:[{id:1,label:'Категория',answer:'D',fits:verdict}],status:'form'});
+        await setLead(lead.id,'paid','Сотрудник');
+        if (peer===50201) await questions.add(id,ERASURE_TASK);
+      }
+    } finally { await close(); }
+  `],{cwd,env});
   child=spawn(process.execPath,['--import','./no-network.mjs','server.mjs'],{cwd,env,stdio:'ignore'});
   closed=once(child,'close');
   for (let i=0;i<200;i++) {
@@ -176,8 +197,37 @@ try {
   assert.match(await page.$eval('#test',x=>x.textContent),/Проверка кандидата/);
   await page.waitForFunction(()=>document.querySelector('#testWaiting').hidden);
   assert.equal(await page.$eval('#test',x=>x.innerText.split('Проверка кандидата').length-1),1);
+  await page.setViewport({width:1366,height:870});
+  await page.click('#nav [data-tab=overview]');
+  await visible('#path .stages');
+  const stages=await page.$$eval('#path .stages > div',cells=>cells.map(c=>c.textContent));
+  assert.equal(stages.length,4);
+  assert.match(stages[2],/50% от анкет/);
+  assert.match(stages[3],/100% от анкет/);
+  assert.ok(!stages.some(s=>s.includes('200%')));
+  await page.click('#todayTasks button:first-child');
+  await visible('#people button');
+  await page.click('#people button');
+  await visible('#person .head .waits button');
+  assert.match(await page.$eval('#person .head .waits',x=>x.textContent),/удалить персональные данные/);
+  assert.equal((await state()).badges.waiting,1);
+  await page.setViewport({width:360,height:680});
+  await wait(160);
+  assert.ok(await page.$eval('#person .head .waits button',x=>{
+    const rect=x.getBoundingClientRect();
+    return rect.left>=0 && rect.right<=innerWidth+1 && rect.bottom<innerHeight && rect.width>40;
+  }));
+  page.once('dialog',d=>d.dismiss());
+  await page.click('#person .head .waits button');
+  assert.equal((await state()).badges.waiting,1);
+  page.once('dialog',d=>d.accept());
+  await page.click('#person .head .waits button');
+  await page.waitForSelector('#person .head .waits',{hidden:true});
+  const updated=await state();
+  assert.equal(updated.badges.waiting,0);
+  assert.equal(updated.badges.clients,2,'Закрытие задачи не должно удалять карточку автоматически');
   assert.deepEqual(errors,[]);
-  console.log('OK · вход, первый ключ, отмена, выбор модели, вставка PNG, чаты, рассуждения, задержка, повторный Enter, черновики, сбой сети, 8 размеров экрана и тест кандидата.');
+  console.log('OK · вход, первый ключ, отмена, выбор модели, вставка PNG, чаты, рассуждения, задержка, повторный Enter, черновики, сбой сети, 8 размеров экрана, тест кандидата, воронка и обработка запроса на удаление.');
 } finally {
   if (browser) await browser.close();
   if (child) { child.kill('SIGTERM'); await closed; }

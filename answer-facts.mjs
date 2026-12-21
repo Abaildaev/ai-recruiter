@@ -37,6 +37,7 @@ const skipsContract=[
 ];
 const demandsPayment=/(?<!не )(?:переведите|оплатите|внесите|заплатите|переказуйте|перекажіть|сплатіть|внесіть|(?:потрібно|треба|нужно|надо|необходимо) (?:буде |будет )?(?:сплатити|внести|оплатить|оплатити|перевести))[^,]{0,40}(?:брон|аванс|взнос|предоплат|ваканси|место|передоплат|внесок|вакансі|місце|на карт)|(?:аванс|взнос|предоплат[ау]|передоплат[ау]|внесок)[^,]{0,30}(?<! не) (?:обязател|обов['’]язков|потрібен|нужно внести)/u;
 
+const taxesDeducted=/(?:налоги|податки|удержания|відрахування) (?:уже |вже |были |було )?(?:вычтен|удержан|вирахуван|утриман|відрахован)|(?:уже |вже )?(?<!не )(?:вычли|вычтены|удержали|удержаны|вирахували|утримали) (?:все |усі )?(?:налоги|податки)/u;
 const net=/(?:на руки|на карту чист|нетто|чистыми|чистими|после (?:всех |уплаты |удержания |вычета )*(?:вычет|налог|удержан)|після (?:сплати |всіх |вирахування )*(?:податк|утриман|відрахув|вирахув))/u;
 const gross=/(?:брутто|до (?:вычет|налог|удержан|податк|вирахув|відрахув)|грязными)/u;
 const payPeriods=[
@@ -45,24 +46,35 @@ const payPeriods=[
   /(?:за |в |на |у |\/\s*)(?:день|сутки|добу)|ежеднев|щодн/u,
   /(?:за |в |на |у |\/\s*)(?:смену|зміну)/u,
   /(?:за |в |на |у |\/\s*)(?:час|годину)/u,
-  /(?:за |в |на |у |\/\s*)рейс/u,
+  /(?<!\p{L})(?:за |в |на |у |з |с |\/\s*)(?:(?:один|одну|кожен|кожний|каждый|каждую|кожну|1) )?(?:рейс|рейса|рейсу|поїздку|поездку)(?!\p{L})/u,
 ];
 const currencies=[/€|евро|євро|eur/u,/\$|доллар|долар|usd/u,/злот|zł|pln/u,/₴|грив|uah/u,/₽|рубл|rub/u];
 const money=s=>[...s.matchAll(/(?<!\d)(?:\d{1,3}(?:[ .,]\d{3})+|\d{3,})(?!\d)/gu)].map(m=>m[0].replace(/\D/g,''));
 function amountsAreNet(line) {
   // «Ставка брутто, выплата на руки не указана» не является источником
   // для утверждения «та же сумма на руки».
-  return net.test(line) && !/(?:не |уточним |уточнимо )(?:нетто|чистыми|чистими|на руки)|(?:на руки|нетто|чистыми|чистими)[^,\d]{0,28}(?:не |неизвест|невідом|уточн)/u.test(line);
+  return (taxesDeducted.test(line) || net.test(line)) && !/(?:не |уточним |уточнимо )(?:нетто|чистыми|чистими|на руки)|(?:на руки|нетто|чистыми|чистими)[^,\d]{0,28}(?:не |неизвест|невідом|уточн)/u.test(line);
 }
 const payWords=/оклад|зарплат|ставк|оплат|выплат|виплат|платим|платимо|заработа|заробіт/u;
-const payStatement=s=>[net,gross,...currencies,payWords].some(re=>re.test(s));
+const payStatement=s=>[net,gross,taxesDeducted,...currencies,payWords].some(re=>re.test(s));
+const methods=[
+  /(?<!\p{L})(?:наличн(?:ыми|ые|ой)|наличк\p{L}*|готівк\p{L}*|готівкою|кеш[ео]м)(?!\p{L})/u,
+  /(?:банковск\p{L}* перевод|банківськ\p{L}* переказ|на (?:банковск\p{L}* |банківськ\p{L}* )?(?:счет|карт[уы]|рахунок|картку)|безналичн|безготівк)/u,
+];
+const deniesMethod=/(?:^| )(?:не (?:выда|выплач|плат|переказ|виплач|вида|перевод|предусмотр|передбач|налич|готівк)|без налич|без готівк)/u;
+function methodMismatch(s,source,previous) {
+  if (s.endsWith('?') || uncertain.test(s) || /уточн|спрошу|дізнаюся|запитаю/u.test(s)) return false;
+  if (!payStatement(s) && !payStatement(previous) && !/выда[ею]|вида[єею]|платят|платять|выплач|виплач/u.test(s)) return false;
+  return methods.some(re=>re.test(s) && !source.some(line=>re.test(line) && !uncertain.test(line) &&
+    deniesMethod.test(s)===deniesMethod.test(line)));
+}
 function payMismatch(s,source,previous) {
   let amounts=money(s);
   if (/(?:гарантир|гарантован|гарантуємо)/u.test(s) && (amounts.length || payWords.test(s)) &&
       !/(?:не (?:могу |можу |можем |можемо )?гарант|не гарантирован|гарантировать не|гарантувати не)/u.test(s)) return true;
   // Вторая фраза может полностью изменить смысл первой, не повторяя цифр.
   const qualifier=!amounts.length && !s.endsWith('?') &&
-    /^(?:(?:да|так|нет|ні),? )?(?:это|це|указанная сумма|сумма|ставка|оклад|зарплата|чистыми|чистими|нетто|брутто|на руки|после вычетов|після податків)(?!\p{L})/u.test(s) &&
+    (taxesDeducted.test(s) || /^(?:(?:да|так|нет|ні),? )?(?:это|це|указанная сумма|сумма|ставка|оклад|зарплата|чистыми|чистими|нетто|брутто|на руки|после вычетов|після податків)(?!\p{L})/u.test(s)) &&
     !uncertain.test(s) && !/(?:уточн|узнаю|запитаю|не могу|не можу|не назову|не указан|не извест|не знаю|не за|не в )/u.test(s);
   if (qualifier && (amountsAreNet(s) || gross.test(s) || payPeriods.some(re=>re.test(s)))) {
     if (payStatement(previous)) amounts=money(previous);
@@ -73,7 +85,7 @@ function payMismatch(s,source,previous) {
         (gross.test(s) && !gross.test(line)) || payPeriods.some(re=>re.test(s) && !re.test(line)));
     }
   }
-  if (!amounts.length || (!qualifier && !payStatement(s))) return false;
+  if (!amounts.length || (!qualifier && !payStatement(s) && !payPeriods.some(re=>re.test(s)))) return false;
   const claimNet=amountsAreNet(s),claimGross=gross.test(s);
   const sameUnits=(line,labels)=>!labels.some(re=>re.test(line)) ||
     labels.every(re=>!re.test(s) || re.test(line));
@@ -85,9 +97,42 @@ function payMismatch(s,source,previous) {
   });
 }
 
-const schedule=s=>[...s.matchAll(/(?<![\d/.])(\d{1,2})\s*[/хx×]\s*(\d{1,2})(?![\d/.]\d)/gu)].map(m=>m[1]+'/'+m[2]);
+// Сравниваем и цифровое «2/1», и описанную словами вахту. Само
+// упоминание двух чисел в одной фразе не задаёт график.
+const shiftNumbers={один:1,одна:1,одну:1,два:2,две:2,дві:2,три:3,четыре:4,чотири:4,пять:5,"п'ять":5,шесть:6,шість:6,семь:7,сім:7};
+function schedule(s) {
+  const numbered=s.replaceAll('’',"'").replace(/[\p{L}']+/gu,w=>Object.hasOwn(shiftNumbers,w)?String(shiftNumbers[w]):w);
+  const values=[];
+  for(const m of numbered.matchAll(/(?<![\d/.])(\d{1,2})\s*(?:[/хx×]|через)\s*(\d{1,2})(?![\d/.]\d)/gu)) {
+    values.push({pair:m[1]+'/'+m[2]});
+  }
+  for(const m of numbered.matchAll(/(?<!\d)(\d{1,2}) (недел\p{L}*|тиж\p{L}*|дн\p{L}*|день|доби|суток) (?:в |у |на )?(?:рейс\p{L}*|дорог\p{L}*|дорозі|линии|лінії|работ\p{L}*|робот\p{L}*|смен\p{L}*|змін\p{L}*)?[, ]*(?:(?:и|та|і|й|через|затем|потом|потім|[-–—]) )?(\d{1,2})(?!\d)(?: (?:недел\p{L}*|тиж\p{L}*|дн\p{L}*|день|доби|суток))?(?= (?:дома|вдома|удома|отдых|відпоч|выходн|вихідн)|$)/gu)) {
+    values.push({pair:m[1]+'/'+m[3],unit:/недел|тиж/u.test(m[2])?'week':'day'});
+  }
+  return values;
+}
+function scheduleMismatch(s,known) {
+  if (s.endsWith('?') || !/(?:граф[иі]к|вахт|ротац|смен|змін|схем|работа|робота|через|в рейс|у рейс|дома|отдых|відпоч)/u.test(s)) return false;
+  const patterns=schedule(known);
+  return schedule(s).some(claim=>{
+    const matches=patterns.filter(p=>p.pair===claim.pair);
+    return !matches.length || !!claim.unit && matches.some(p=>p.unit) && !matches.some(p=>p.unit===claim.unit);
+  });
+}
 const license=s=>[...s.matchAll(/(?:категор[иі]\p{L}*|права|кат\.)\s*[:«"']?\s*([a-dавсд])\s*(1)?([eе])?(?![\p{L}\d])/gu)]
   .map(m=>({а:'a',в:'b',с:'c',д:'d'}[m[1]]||m[1])+(m[2]||'')+(m[3]?'e':''));
+const code95=/(?<!\p{L})(?:код\p{L}*|code)[ -]?95(?!\d)/u;
+const driverCard=/карт(?:[аыуі]|к[ауи]) (?:водител|воді|тахограф)/u;
+const waived=/(?:не (?:нужн|нужен|требу|вимага|потріб|обязател|обязательн|обов['’]язков|надо|нужно|треба)|необязател|необов['’]язков|(?:можн[оа]|допуска|принима|берем|возьмем|прийма|дозвол|працювати|работать) [^.!?]{0,26}без |без .{0,48} (?:можн[оа]|берем|принима|возьмем|підход|прийма))/u;
+function waivesRequirement(s,source) {
+  if (s.endsWith('?') || !waived.test(s) || /(?:уточн|спрошу|запитаю|не (?:берем|принима|можно|можна|дозвол)|нельзя|неможливо|не вийде|не получится)/u.test(s)) return false;
+  const exception=matches=>source.some(line=>matches(line) && waived.test(line) && !uncertain.test(line));
+  if (code95.test(s) && !exception(line=>code95.test(line))) return true;
+  if (driverCard.test(s) && !exception(line=>driverCard.test(line))) return true;
+  const categories=license(s);
+  if (categories.some(x=>!exception(line=>license(line).includes(x)))) return true;
+  return !categories.length && /(?:без |^)[a-dдсв](?= |$)/u.test(s) && /(?:без [a-dдсв] |^[a-dдсв] не (?:нужн|требу|обязател|потріб))/u.test(s);
+}
 const benefits=[
   /проживан|жиль[еям]|житл[оа]|квартир|общежити|гуртожит|ночлег|ночівл|отел[ьяе]|готел[ьяі]/u,
   /питани|обед|харчуван|обід/u,
@@ -125,11 +170,13 @@ export function factIssue(text,terms) {
     if (accepted.test(s) || travel.test(s)) return 'Не подтверждай найм и не направляй человека на базу. Решение за работодателем.';
     if (s.endsWith('?') && question.test(s)) continue;
     if (/^(?:уточню|спрошу|запитаю|дізнаюся)[^,]{0,35}, (?:чи |[^,]{1,30} ли )/u.test(s)) continue;
+    if (methodMismatch(s,source,previous)) return 'Способ выплаты не подтверждён. Уточни его у менеджера.';
     if (payMismatch(s,source,previous)) return 'Сверь ставку, валюту, период и вычеты с условиями. Если точной суммы нет, уточни у менеджера.';
     if (benefitMismatch(s,source)) return 'Не придумывай компенсации или льготы. Передай вопрос о расходах менеджеру.';
     if (unknownPlace(sentence,s,known)) return 'Называй только подтверждённые маршруты и места. Детали передай на уточнение.';
     if (uncertain.test(s)) continue;
-    if (/(?:граф[иі]к|вахт|ротац|смен|змін|схем|работа|робота)/u.test(s) && schedule(s).some(x=>!schedule(known).includes(x))) {
+    if (waivesRequirement(s,source)) return 'Не отменяй требования к категории, коду 95 или карте водителя без подтверждения работодателя.';
+    if (scheduleMismatch(s,known)) {
       return 'График отличается от указанного работодателем. Не обещай другой вариант без подтверждения.';
     }
     if (!s.endsWith('?') && /(?:нужн|необход|потреб|потріб|подойд|подход|достаточ|достатн|вистач|хватит|работать|принима|требу|вимага|під[іх]|можно|можна|допуска|годит)/u.test(s) &&
