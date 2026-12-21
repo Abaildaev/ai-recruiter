@@ -1,7 +1,7 @@
 // Логика бота: обучение, разговоры с людьми, анкеты и заявки, напоминания.
 // Учить бота может только владелец: сообщения клиентов попадают сюда другой дорогой (clientMessage).
 import { ERASURE_TASK, atomic, callbacks, clients, feed, leads, messages, proposals, questions, reminders, rules, save, secrets, stages, state, t, DbError, requestLimit } from './store.mjs';
-import { inference, withClientUsage } from './models.mjs';
+import { currentModel, inference, withClientUsage } from './models.mjs';
 import { ALL_KINDS } from './mode.mjs';
 import { choice as businessChoice, erasureRequested, canReplyUntil, isWork, isWhatsApp, waOnline, needsVerification, routeProblem, authorized } from './business.mjs';
 import { preferences,language,chatLanguage } from './dialogue.mjs';
@@ -587,6 +587,10 @@ async function read(client, parts, blind) {
     if (blind) return `${part.kind === 'voice' ? '🎤 (голосовое, бот его не слушал)' : '📷 (фото, бот его не смотрел)'}${part.caption ? `\n${part.caption}` : ''}`;
     const sign = part.kind === 'voice' ? '🎤' : '📷', caption = part.caption ? `\n${part.caption}` : '', skip = ++count > MAX_FILES;
     if (part.kind === 'photo' && (!state.photos || client.paused || skip)) return `${sign} (фото, бот его не смотрел)${caption}`;
+    if (part.kind==='voice' && !currentModel().voice) {
+      unclear=client.business?.language==='uk'?'Поки я можу прочитати тільки текст. Напишіть, будь ласка, повідомлення.':'Голосовые сейчас недоступны. Напишите, пожалуйста, текстом.';
+      return sign+' (не удалось разобрать голосовое)'+caption;
+    }
     if (part.kind === 'voice' && (skip || part.seconds > VOICE_SECONDS || part.bytes > VOICE_BYTES)) {
       unclear = 'Голосовые длиннее двух минут я не могу прослушать. Запишите, пожалуйста, покороче или напишите текстом.';
       return `${sign} (длинное голосовое, бот его не слушал)${caption}`;

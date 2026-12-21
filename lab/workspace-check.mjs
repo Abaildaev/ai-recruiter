@@ -109,6 +109,8 @@ try {
   await page.type('#password',password);
   await page.click('#gateSend');
   await visible('#feed .starterActions button');
+  assert.match(await page.$eval('#brand',e=>e.textContent),/рекрут[её]р/iu);
+  assert.ok(!(await page.title()).includes('Пример'));
   assert.deepEqual(await page.$$eval('#feed .starterActions button',xs=>xs.map(x=>x.innerText)),['OpenUncensored','DeepSeek']);
   await page.click('#feed .starterActions button:last-child');
   await visible('#stepKey input');

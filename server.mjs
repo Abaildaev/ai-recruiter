@@ -81,7 +81,7 @@ const siteUrl = (tail = '') => (state.domain ? `https://${state.domain}` : `http
 // Общая сводка Hermes не содержит переписку. Для неё есть отдельный запрос review.
 async function view(me, requestedChat, knownHistory) {
   const { version, badges, test, users: staff, catalog, feeds, chatVersion } = await saved();
-  const common = { ready, me, version, badges, shop: state.shop, currency: currency(), stages: stages.all(), mode: state.mode, asks: asks().length };
+  const common = { ready, me, version, badges, shop: store.shopName(), currency: currency(), stages: stages.all(), mode: state.mode, asks: asks().length };
   if (me.role === 'manager') return common;
   // Список доступных диалогов и выбранный диалог проверяются раздельно для каждого владельца.
   let chatId = 'main', chats;

@@ -215,15 +215,21 @@ const run = {
   help: () => HELP,
   async status() {
     const s = await request('state');
+    const model=s.models.find(m=>m.id===s.model);
+    const provider=s.providers[model.provider];
+    const title=hiring()?'Название компании':'Название магазина';
     return [
-      `Занимается: ${s.modes[s.mode].toLowerCase()}`, t`Магазин: ${s.shop}`, `DeepSeek: ${s.hasKey ? 'ключ сохранён' : 'нужен ключ'}`,
+      `Занимается: ${s.modes[s.mode].toLowerCase()}`, s.shop ? title+' · '+s.shop : title+' указывать необязательно.',
+      [provider,model.label,s.efforts[s.effort],s.hasKey?'ключ сохранён':'нужен ключ'].join(' · '),
+      model.voice && s.hasKey ? 'Распознавание голосовых включено.' : 'Голосовые не распознаются. Бот просит прислать текст.',
       `Telegram: ${s.bot.username ? `@${s.bot.username}` : 'нужен токен'}${s.bot.error ? ` (${s.bot.error})` : ''}`,
       describe(s.service),
       'Разбор чатов в Hermes: '+(s.hermesReview?'разрешён':'выключен владельцем'),
       `Владелец в Telegram: ${s.owner || 'не подключён, см. link'}`, `База: ${s.db.kind === 'supabase' ? `Supabase, ${s.db.host}` : 'на этом компьютере'}`,
       `Записей: ${s.rules.length}${s.rules.some((r) => r.demo) ? ' (есть выдуманный пример)' : ''}. ${t`Клиентов: ${s.badges.clients}. Новых заявок: ${s.badges.fresh}`}. Ждут ответа: ${s.badges.waiting}`,
       `Сайт: ${s.site}${s.users.some((u) => u.active) ? '' : ' (входа ещё нет, см. invite)'}. Время: ${s.settings.zone}.${hiring() ? '' : ` Валюта: ${s.currency}`}`,
-      `Напоминания: ${s.settings.remind ? plan(s) : 'выключены'}. DeepSeek потратил ≈ $${s.spent.toFixed(4)}`,
+      `Напоминания: ${s.settings.remind ? plan(s) : 'выключены'}.`,
+      ...(model.provider==='deepseek' ? [`Прямой DeepSeek потратил ≈ $${s.spent.toFixed(4)}`] : []),
     ].join('\n');
   },
   async mode() {

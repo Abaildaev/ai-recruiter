@@ -107,7 +107,7 @@ test('Фото в обучении передаётся модели вмест�
   const tag = initial.headers.get('etag');
   assert.equal(initial.status, 200);
   assert.ok(tag);
-  await initial.json();
+  assert.equal((await initial.json()).shop,'');
   const conditional = { 'If-None-Match': tag };
   const same = await api('state', {...owner, ...conditional});
   assert.equal(same.status, 304);

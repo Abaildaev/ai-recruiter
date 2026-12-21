@@ -243,6 +243,23 @@ test('Пилот принимает только выбранный номер. 
   assert.equal(outgoing.length,2);
 });
 
+test('Без распознавания голосовых WhatsApp просит текст. Файл не скачивается, запасной ключ не используется',async()=>{
+  try {
+    secrets.llm={model:'deepseek-v4.1-flash-1214-uncensored',effort:'high'};
+    secrets.openuncensored='offline';
+    await cloud();
+    await incoming(text('',{type:'audio',audio:{id:'456',mime_type:'audio/ogg; codecs=opus'}}));
+    await incoming('Согласен');
+    assert.match(outgoing.at(-1).text.body,/текстом/);
+    assert.equal(downloads.length,0);
+    assert.equal(calls.length,0);
+    assert.equal(unexpected.length,0);
+  } finally {
+    delete secrets.llm;
+    delete secrets.openuncensored;
+  }
+});
+
 test('Голосовые и фото запрашиваются только после согласия, ссылка вне домена Meta отклоняется',async()=>{
   await cloud();
   const sound=text('',{type:'audio',audio:{id:'456',mime_type:'audio/ogg; codecs=opus'}});

@@ -410,6 +410,29 @@ test('D17 · Даже при повторной ошибке модели не �
   assert.equal(text.includes('150000') && !text.includes('120000'), false);
 });
 
+test('Без названия можно обучаться и отвечать. Старая заглушка скрыта, собственное имя сохраняется',async()=>{
+  for (const mode of ['hiring','sales']) {
+    await db.setMode(mode);
+    const saved=state.shop;
+    try {
+      for(const name of ['',null,'Пример','  ']){
+        state.shop=name;
+        assert.equal(db.shopName(),'');
+        assert.equal(brain.ofShop(),'');
+        assert.doesNotMatch(core.greeting(),/Пример|«»|null|undefined/);
+      }
+      respond=()=>({reply:mode==='hiring'?'Какая вакансия открыта?':'Какие товары продаёте?'});
+      await core.ownerMessage('Расспроси меня. Названия нет.', 'web');
+      const first=modelCalls.at(-1).messages[0].content;
+      assert.match(first,/Название компании или магазина необязательно/);
+      assert.doesNotMatch(first,/как называется компания|название ещё не задано|без этого бот не сможет|«Пример»/i);
+      state.shop='Маяк';
+      assert.match(core.greeting(),/«Маяк»/);
+      assert.equal(brain.ofShop(),' «Маяк»');
+    } finally {state.shop=saved;}
+  }
+});
+
 test('Учитель помнит предыдущий вопрос, предлагает несколько записей, применяет только выбранное', async () => {
   respond = () => ({ reply: 'Когда работает офис?' });
   await core.ownerMessage('Расспроси меня и собери базу знаний.', 'web');

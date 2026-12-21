@@ -276,8 +276,8 @@ function render(s) {
   $('gate').hidden = true;
   $('app').hidden = false;
   const pages = PAGES[s.me.role];
-  $('brand').textContent = s.shop === 'Пример' ? t`ИИ-продавец` : s.shop;
-  $('job').textContent = s.shop !== 'Пример' ? t`ИИ-продавец` : s.mode === 'hiring' ? 'Пассажирские рейсы' : 'Продажи';
+  $('brand').textContent = s.shop || t`ИИ-продавец`;
+  $('job').textContent = s.shop ? t`ИИ-продавец` : s.mode === 'hiring' ? 'Пассажирские рейсы' : 'Продажи';
   document.title = $('brand').textContent;
   $('meName').textContent = s.me.name;
   if (first) {

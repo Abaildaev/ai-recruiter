@@ -45,7 +45,10 @@ try {
   const first=await install('--local');
   assert.match(first,/Проверены сайт/);
   assert.doesNotMatch(first,/#invite=|not-a-CRM|invalid-connection/);
-  assert.match(await cli('status'),/нужен ключ/);
+  const current=await cli('status');
+  assert.match(current,/нужен ключ/);
+  assert.match(current,/Название компании указывать необязательно/);
+  assert.doesNotMatch(current,/Пример/);
   const id=await pid();
   assert.equal((await stat(join(cwd,'data','cli.key'))).mode&0o777,0o600);
   assert.equal((await stat(command)).mode&0o777,0o700);

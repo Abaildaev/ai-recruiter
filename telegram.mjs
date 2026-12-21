@@ -3,7 +3,7 @@ import { createQueue } from './incoming.mjs';
 import { forgetWaiting } from './business-inbox.mjs';
 import { binding, businessState, choice, invalidateBusiness, isWork, isWhatsApp, routeProblem, workId } from './business.mjs';
 import { language } from './dialogue.mjs';
-import { DbError, clients, inbox, leads, keepOut, messages, newLinkCode, questions, rules, save, secrets, stages, state, t, tgRefs } from './store.mjs';
+import { DbError, clients, inbox, leads, keepOut, messages, newLinkCode, questions, rules, save, secrets, shopName, stages, state, t, tgRefs } from './store.mjs';
 import { copyOut, hear, money, VOICE_BYTES, VOICE_SECONDS } from './brain.mjs';
 import * as core from './core.mjs';
 
@@ -284,7 +284,9 @@ async function fromOwner(message, text, update, files = []) {
     }
     if (text === KNOW) {
       const list = rules.all().map((r) => `• ${r.text}`).join('\n') || 'Пока ничего.';
-      return send(owner.id, t`${returned}${hiring() ? 'Компания' : 'Магазин'} «${state.shop}». Я знаю:\n${list}\n\nЧтобы изменить, просто напишите: «забудь про …» или «теперь …».`, keyboard());
+      const name=shopName();
+      const heading=name ? `${hiring() ? 'Компания' : 'Магазин'} «${name}». ` : '';
+      return send(owner.id, t`${returned}${heading}Я знаю:\n${list}\n\nЧтобы изменить, просто напишите: «забудь про …» или «теперь …».`, keyboard());
     }
     const open = await leads.open();
     if (!open.length) return send(owner.id, t`${returned}Открытых заявок нет.`, keyboard());
