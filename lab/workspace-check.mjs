@@ -29,17 +29,24 @@ try {
   const env={HOME:cwd,PORT:String(port),SELLER_DATA:join(cwd,'data')};
   await writeFile(join(cwd,'no-network.mjs'),`
     import { setTimeout as wait } from 'node:timers/promises';
+    let truncate=true;
     globalThis.fetch = async (url,opts) => {
       const target = new URL(url);
       if (!['api.deepseek.com','api.openuncensored.com'].includes(target.hostname)) throw new Error('Offline');
       if (target.pathname.endsWith('balance')) return Response.json({is_available:true,balance_infos:[]});
       if (!target.pathname.endsWith('/chat/completions')) throw new Error('Offline');
       await wait(950);
-      const messages=JSON.parse(opts.body).messages;
+      const {messages,routing}=JSON.parse(opts.body);
+      if (target.hostname==='api.openuncensored.com' && (routing?.strategy!=='cost' || routing.allow_fallbacks!==false)) throw new Error('Routing');
+      const usage={prompt_tokens:12000,prompt_tokens_details:{cached_tokens:9000,created_cache_tokens:3000},cost:0.00125};
+      if (messages.at(-2)?.content==='Проба повтора' && truncate) {
+        truncate=false;
+        return Response.json({usage,choices:[{finish_reason:'length',message:{content:''}}]});
+      }
       const image=messages.some(m=>m.role==='user' && Array.isArray(m.content) &&
         m.content.some(p=>p.type==='image_url' && p.image_url.url.startsWith('data:image/png;base64,')));
       const content=JSON.stringify({reply:image?'Получен PNG':'Контрольный ответ',changes:[]});
-      return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
+      return Response.json({usage,choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
     };
   `);
   // Два выхода по двум анкетам. У одной предварительная оценка ИИ не положительная.
@@ -56,6 +63,9 @@ try {
         await clients.ensure(id,{name:'Тестовый водитель '+peer});
         await clients.update(id,{business:{account:4700,peer,connection:'offline',lastIn:Date.now(),revoked:Date.now()},paused:true});
         await messages.receive(id,'Интересует работа');
+        const info={model:'deepseek-v4.1-flash-1214-uncensored',effort:'high',usage:{calls:1,measured:1,cached:960,prompt:1200,priced:1,cost:0.00173}};
+        const response=await messages.add(id,'assistant','Какой график вам удобен?',false,'',[],null,info);
+        await messages.update(response.id,{failed:false});
         const lead=await leads.add({client:id,name:'Водитель',contact:'в чате',items:'Категория D',
           verdict,answers:[{id:1,label:'Категория',answer:'D',fits:verdict}],status:'form'});
         await setLead(lead.id,'paid','Сотрудник');
@@ -136,6 +146,24 @@ try {
     data.items.add(file);
     return !field.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,cancelable:true,bubbles:true}));
   });
+  await page.type('#lesson','Проба повтора');
+  await page.keyboard.press('Enter');
+  await visible('#feed .retryLesson');
+  assert.equal(await page.$eval('#feed .modelUsage summary',x=>x.innerText.trim()),'Кэш 75% · $0,00125');
+  await page.waitForFunction(()=>!document.querySelector('#feed .retryLesson').disabled);
+  assert.equal(requested,1);
+  await page.type('#lesson','Новый черновик');
+  await page.$eval('#feed .retryLesson',b=>{b.click();b.click();});
+  await visible('#answering');
+  await page.waitForFunction(()=>document.querySelector('#answering').hidden && !document.querySelector('#feed .retryLesson'));
+  assert.equal(requested,2);
+  assert.equal(await page.$eval('#openuncensoredUsage',x=>x.textContent),'В этой CRM · Кэш 75% · $0,0025');
+  await page.click('#feed .modelUsage summary');
+  assert.match(await page.$eval('#feed .modelUsage[open]',x=>x.innerText),/входных токенов/);
+  assert.equal(await page.$eval('#lesson',x=>x.value),'Новый черновик');
+  assert.equal(await page.$$eval('#feed .msg.mine',xs=>xs.filter(x=>x.innerText.includes('Проба повтора')).length),1);
+  await page.$eval('#lesson',el=>{el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));});
+  requested=0;
   await page.type('#lesson','Прочитай снимок');
   assert.ok(await pastePhoto());
   await visible('#photoPreview');
@@ -197,6 +225,7 @@ try {
   assert.match(await page.$eval('#test',x=>x.textContent),/Проверка кандидата/);
   await page.waitForFunction(()=>document.querySelector('#testWaiting').hidden);
   assert.equal(await page.$eval('#test',x=>x.innerText.split('Проверка кандидата').length-1),1);
+  assert.equal(await page.$eval('#test .modelUsage summary',x=>x.innerText.trim()),'Кэш 75% · $0,00125');
   await page.setViewport({width:1366,height:870});
   await page.click('#nav [data-tab=overview]');
   await visible('#path .stages');
@@ -209,6 +238,7 @@ try {
   await visible('#people button');
   await page.click('#people button');
   await visible('#person .head .waits button');
+  assert.equal(await page.$eval('#person .modelUsage summary',x=>x.innerText.trim()),'Кэш 80% · $0,00173');
   assert.match(await page.$eval('#person .head .waits',x=>x.textContent),/удалить персональные данные/);
   assert.equal((await state()).badges.waiting,1);
   await page.setViewport({width:360,height:680});

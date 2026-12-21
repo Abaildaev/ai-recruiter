@@ -33,6 +33,7 @@ test('Фото в обучении передаётся модели вмест�
   for (const dir of ['web','node_modules']) await symlink(join(root,dir),join(cwd,dir));
 
   const calls = [];
+  let truncate=0;
   const model = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -43,6 +44,16 @@ test('Фото в обучении передаётся модели вмест�
     if (req.url!==(direct?'/chat/completions':'/v1/chat/completions') || req.headers.authorization!=='Bearer '+key) {
       res.writeHead(401);
       return res.end();
+    }
+    if (truncate>0) {
+      truncate--;
+      // Даже валидную часть оборванного ответа нельзя выдавать за готовое предложение.
+      const content=JSON.stringify({changes:[{op:'add',text:'Неверная запись'}],reply:'Обрыв'});
+      return res.end(JSON.stringify({choices:[{finish_reason:'length',message:{content}}]}));
+    }
+    if (body.messages.at(-2)?.content?.startsWith?.('Длинный текст')) {
+      const content=JSON.stringify({changes:[],reply:'Ответ '.repeat(790)+'Конец ответа.'});
+      return res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content}}]}));
     }
     const reply = { reply: 'На фото видна точка.', changes: [{ op: 'delete', id: 1 }] };
     res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }));
@@ -177,6 +188,9 @@ test('Фото в обучении передаётся модели вмест�
       const data=await teach({text:'Помоги разобрать условия',model:m.id,effort,turn,...(i===0?{image:png}:{})});
       const body=calls.at(-1);
       assert.equal(body.model,m.id);
+      assert.match(body.messages.at(-1).content,/Сейчас/);
+      assert.equal(body.messages.at(-2).role,'user');
+      assert.deepEqual(body.routing,m.provider==='deepseek' ? undefined : {strategy:'cost',allow_fallbacks:false});
       assert.equal(body.reasoning_effort,effort==='auto'?undefined:effort);
       assert.equal(body.thinking?.type,m.provider==='deepseek'?'enabled':undefined);
       assert.equal(userPhotos(body).length,i===0?1:0);
@@ -197,6 +211,43 @@ test('Фото в обучении передаётся модели вмест�
     assert.match(failed.feed.at(-1).text,/OpenUncensored/);
     assert.equal(failed.feed.at(-1).inference.model,undefined);
     await request('modelSettings',{model:'deepseek-flash',effort:'auto'});
+    await request('forgetOpenKey',{});
+  });
+  await t.test('Два обрыва и повтор в своём чате не дублируют текст, запрос и записи',async()=>{
+    await request('openKey',{key:'ou-offline-fixture'});
+    const text='Длинный текст '.padEnd(19461,'я'), turn='long-lesson-01';
+    const params={turn,model:'deepseek-v4.1-flash-1214-uncensored',effort:'high'};
+    truncate=2;
+    const start=calls.length, first=await teach({...params,text});
+    const failed=first.feed.at(-1);
+    assert.equal(failed.retryable,true);
+    assert.equal(failed.proposal,null);
+    assert.deepEqual(failed.inference,{...params,error:'length'});
+    assert.equal(calls.at(-1).max_tokens,65536);
+    const again={...params,retry:failed.id,chatId};
+    for (const attempt of [{chatId:'main'},{turn:'another-turn'},{text:'подмена'},{material:true},{retry:1.25}])
+      assert.equal((await api('teach',owner,{...again,...attempt})).status,400);
+    assert.equal((await api('teach',other,again)).status,400);
+    assert.equal((await api('teach',manager,again)).status,403);
+    assert.equal(calls.length,start+1);
+    const second=await teach(again);
+    assert.equal(second.feed.at(-1).retryable,true);
+    assert.equal(second.feed.at(-2).retryable,undefined);
+    const final={...again,retry:second.feed.at(-1).id,effort:'max'};
+    const replies=await Promise.all([api('teach',owner,final),api('teach',owner,final)]);
+    assert.deepEqual(replies.map(r=>r.status).sort(),[200,400]);
+    const ok=await replies.find(r=>r.ok).json();
+    assert.equal(calls.length,start+3);
+    assert.equal(calls.at(-1).max_tokens,131072);
+    assert.equal(calls.at(-1).messages.filter(m=>m.content===text).length,1);
+    assert.ok(!JSON.stringify(calls.at(-1).messages).includes('исчерпал лимит'));
+    assert.equal(ok.feed.filter(m=>m.text===text).length,1);
+    assert.equal(ok.feed.at(-1).inference.effort,'max');
+    assert.ok(ok.feed.at(-1).text.length>4000 && ok.feed.at(-1).text.endsWith('Конец ответа.'));
+    assert.ok(!ok.feed.some(m=>m.retryable));
+    assert.ok(!ok.rules.some(m=>m.text==='Неверная запись'));
+    assert.equal((await api('teach',owner,final)).status,400);
+    assert.equal(calls.length,start+3);
     await request('forgetOpenKey',{});
   });
   await request('chatEdit', { id: chatId, archived: true });

@@ -96,6 +96,18 @@ after(async()=>{
   await rm(dir,{recursive:true,force:true});
 });
 
+test('Telegram Business · кэш входных токенов виден в CRM и отсутствует в сообщении кандидату',async()=>{
+  respond=()=>Response.json({usage:{prompt_tokens:1200,prompt_cache_hit_tokens:960,completion_tokens:10},
+    choices:[{message:{content:JSON.stringify({reply:'Офис открыт по будням.'})}}]});
+  await optIn();
+  const last=(await core.card(id)).messages.at(-1);
+  assert.equal(last.inference.usage.cached,960);
+  assert.equal(last.inference.usage.prompt,1200);
+  assert.ok(!Object.hasOwn(requests[0],'routing'));
+  assert.match(JSON.stringify(transport),/Офис открыт/);
+  assert.doesNotMatch(JSON.stringify(transport),/inference|Кэш|cache/);
+});
+
 test('Рабочая привязка требует подтверждения владельца, разрешения и HTTPS. Чужие чаты исключены',async()=>{
   state.business.confirmed=false;
   await incoming('Сторонний чат');

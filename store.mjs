@@ -306,7 +306,7 @@ const defaults = (mode='hiring') => ({
   business: null, whatsapp: null, hermesReview: false, dailyAt: '09:00', reports: false, automation: true, automationEpoch: 0,
   photos: true, // бот смотрит присланные фото (они уходят в DeepSeek)
   mode: 'hiring', sources: [], // sources: откуда приходят люди, у каждого объявления своя ссылка
-  shop: 'Пример', owner: null, linkCode: newCode(), tgOffset: 0, spent: 0,
+  shop: 'Пример', owner: null, linkCode: newCode(), tgOffset: 0, spent: 0, llmUsage: {},
   // nudges: через сколько часов после последнего сообщения человека бот напомнит о себе и о чём. Писать ли, он каждый раз решает сам.
   remind: true, nudges: intervals(mode), dayFrom: 10, dayTo: 20,
   zone: Intl.DateTimeFormat().resolvedOptions().timeZone, currency: '', domain: '',

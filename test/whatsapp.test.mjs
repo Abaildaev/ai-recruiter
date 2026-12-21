@@ -715,6 +715,41 @@ test('Тест по QR работает с LID и отключается вру�
   assert.ok(!await clients.get(id));
 });
 
+test('WhatsApp · 1214 видит свою историю, экономный маршрут и кэш сохраняются только в CRM',async()=>{
+  const saved=globalThis.fetch;
+  const {openCheck}=await import('../brain.mjs');
+  const previous={...openCheck};
+  try {
+    secrets.llm={model:'deepseek-v4.1-flash-1214-uncensored',effort:'high'};
+    secrets.openuncensored='offline';
+    Object.assign(openCheck,{available:true,model:secrets.llm.model,at:Date.now()});
+    globalThis.fetch=async(url,opts)=>{
+      if (url!=='https://api.openuncensored.com/v1/chat/completions') return saved(url,opts);
+      const request=JSON.parse(opts.body);
+      calls.push(request);
+      const usage={cost:0.00038,prompt_tokens:2500,prompt_tokens_details:{cached_tokens:calls.length===1?0:2400,created_cache_tokens:100}};
+      return Response.json({usage,choices:[{message:{content:JSON.stringify(await model())}}]});
+    };
+    await cloud();
+    await optIn();
+    await incoming('А по каким дням?');
+    assert.equal(calls.length,2);
+    assert.ok(calls.every(c=>c.routing?.strategy==='cost' && c.routing.allow_fallbacks===false && c.model===secrets.llm.model));
+    assert.deepEqual(calls[0].messages.slice(0,2),calls[1].messages.slice(0,2));
+    const responses=(await core.card(id)).messages.filter(m=>m.inference?.usage);
+    assert.deepEqual(responses.map(m=>m.inference.usage.cached),[0,2400]);
+    assert.equal(responses[1].inference.usage.cost,0.00038);
+    assert.equal(responses[1].inference.effort,'high');
+    assert.ok(outgoing.length>=3);
+    assert.doesNotMatch(JSON.stringify(outgoing),/inference|Кэш|cache|0\.00038/);
+  } finally {
+    Object.assign(openCheck,previous);
+    globalThis.fetch=saved;
+    delete secrets.llm;
+    delete secrets.openuncensored;
+  }
+});
+
 test('При смене провайдера кандидат заново видит условия, прежнее согласие не используется',async()=>{
   await cloud();
   await optIn();
@@ -802,7 +837,7 @@ test('Проверка WhatsApp с OpenUncensored оставляет место 
       assert.equal(body.model,model);
       assert.equal(body.url,'https://api.openuncensored.com/v1/chat/completions');
       assert.equal(body.authorization,'Bearer '+token);
-      assert.equal(body.max_tokens,{low:4096,auto:4096,high:8000,max:16000}[effort]);
+      assert.equal(body.max_tokens,effort==='max'?131072:65536);
       assert.equal(body.reasoning_effort,effort==='auto'?undefined:effort);
       assert.equal(body.messages.length,2);
       assert.ok(openCheck.available && openCheck.model===model);

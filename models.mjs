@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { DbError, secrets } from './store.mjs';
+import { DbError, saveSoon, secrets, state } from './store.mjs';
 
 const levels=['auto','low','high','max'];
 export const models=[
@@ -29,19 +29,69 @@ export function withModel(body,fn) {
   const turn=typeof body.turn==='string' && /^[a-zA-Z0-9_-]{6,64}$/.test(body.turn) ? body.turn : undefined;
   return scope.run({choice,turn},fn);
 }
-export function reasoning(m,careful) {
+// Для прямого API DeepSeek сам задаёт длину ответа, когда max_tokens не указан.
+// При маршрутизации 1214 через другой API явно передаём те же значения.
+// https://api-docs.deepseek.com/api/create-chat-completion/
+export function completionBudget(m,effort,requested) {
+  if (m.provider==='deepseek' || m.id==='deepseek-v4.1-flash-1214-uncensored') {
+    const tokens=effort==='off'?8192:effort==='max'?131072:65536;
+    return {tokens,params:m.provider==='deepseek'?{}:{max_tokens:tokens}};
+  }
+  const tokens=Math.max(requested,effort==='max'?16000:effort==='high'?8000:4096);
+  return {tokens,params:{max_tokens:tokens}};
+}
+export function reasoning(m) {
   if (m.provider==='openuncensored') {
     return {effort:m.effort,body:m.effort==='auto'?{}:{reasoning_effort:m.effort}};
   }
-  const effort=m.effort==='auto'?(careful?'low':'off'):m.effort;
+  if (m.effort==='auto') return {effort:'high',body:{}};
+  const effort=m.effort;
   return {effort,body:effort==='off'?{thinking:{type:'disabled'}}:{thinking:{type:'enabled'},reasoning_effort:effort}};
 }
-export function recordAnswer(choice,effort) {
-  const entry=scope.getStore();
-  if (entry) entry.used={model:choice.id,effort};
+// Сохраняем только счётчики из ответа API. Создание кэша не является чтением.
+const tokens=n=>Number.isSafeInteger(n) && n>=0;
+const dollars=n=>typeof n==='number' && Number.isFinite(n) && n>=0 && n<1e6;
+export function addUsage(total={},data) {
+  const hit=data?.prompt_tokens_details?.cached_tokens ?? data?.prompt_cache_hit_tokens;
+  const next={...total,calls:(total.calls||0)+1};
+  if (tokens(hit) && tokens(data?.prompt_tokens) && hit<=data.prompt_tokens) {
+    next.measured=(total.measured||0)+1;
+    next.prompt=(total.prompt||0)+data.prompt_tokens;
+    next.cached=(total.cached||0)+hit;
+  }
+  if (dollars(data?.cost)) {
+    next.priced=(total.priced||0)+1;
+    next.cost=Number(((total.cost||0)+data.cost).toFixed(12));
+  }
+  return next;
 }
-export function inference(bot=false) {
+
+// Одна строка отчёта на цикл ответа, включая разбор фото и исправления формата.
+// Отдельные клиенты и параллельные чаты владельца не разделяют счётчики.
+export function withClientUsage(client,fn) {
   const entry=scope.getStore();
-  if (!entry) return {};
-  return {inference:{turn:entry.turn,...(bot?entry.used:{})}};
+  const lesson=client==='test-web' && entry?.choice ? {choice:entry.choice,turn:entry.turn} : {};
+  return scope.run({...lesson,client},fn);
+}
+export function recordUsage(model,usage) {
+  const entry=scope.getStore();
+  if (entry) entry.usage=addUsage(entry.usage,usage);
+  state.llmUsage ||= {};
+  state.llmUsage[model.provider]=addUsage(state.llmUsage[model.provider],usage);
+  saveSoon();
+}
+export function recordAnswer(choice,effort,extra) {
+  const entry=scope.getStore();
+  if (entry) entry.used={model:choice.id,effort,...extra};
+}
+export function inference(bot=false,client) {
+  const entry=scope.getStore();
+  if (!entry || entry.client!==client) return {};
+  const info=entry.turn ? {turn:entry.turn} : {};
+  if (bot) {
+    Object.assign(info,entry.used);
+    const usage=entry.usage;
+    if (usage?.measured || usage?.priced) info.usage=usage;
+  }
+  return !client || Object.keys(info).length ? {inference:info} : {};
 }

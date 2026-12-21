@@ -1,9 +1,10 @@
-import { modelControls, modelById, keyPanel, keyPresent, signature, selected } from '/model-controls.mjs';
+import { modelControls, modelById, keyPanel, keyPresent, signature, selected, usageSummary } from '/model-controls.mjs';
 import { whatsappPanel, waLabel } from '/whatsapp.mjs';
 import { accountLabels, callbackReason, showHealth, showQuality, showReport, showExamples } from '/service.mjs';
 import { conversationPanel } from '/conversations.mjs';
 import { materials } from '/materials.mjs';
 import { after, tagged, words } from '/words.mjs';
+import { scheduleControls, zoneName } from '/schedule.mjs';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -42,6 +43,7 @@ let tab = '', mode = null, person = null, days = 30, only = 'all', invite = '';
 const whatsapp=whatsappPanel({$,post,time});
 const EXTRA = ['follow', 'know', 'setup']; // на телефоне лежат под кнопкой «Ещё»
 const shown = {};
+const schedule=scheduleControls($('settings'));
 const failedLessons = new Map(), chatDrafts = new Map(), responding = new Set(), pendingLessons=new Map();
 const modelPanel=modelControls(()=>S,drawStudio);
 let selection = 0, opening = false;
@@ -178,6 +180,15 @@ $('logout').onclick = async () => { await ask('logout', {}).catch(() => {}); loc
 
 // ---------- Общее ----------
 
+function showUsage(box,message) {
+  if (S?.me.role!=='owner') return;
+  const value=usageSummary(message.inference?.usage);
+  if (!value) return;
+  const line=el('details','modelUsage');
+  line.append(el('summary','',value.label),el('div','',value.detail));
+  box.append(line);
+}
+
 function openTab(name, keepHash = false) {
   if (tab === 'teach' && name !== tab) {
     selection++; opening = false;
@@ -192,6 +203,7 @@ function openTab(name, keepHash = false) {
   document.querySelectorAll('#nav [data-tab]').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === name));
   $('more-nav')?.setAttribute('aria-current', EXTRA.includes(name));
   document.querySelectorAll(`[data-page="${name}"] .log`).forEach((l) => { l.scrollTop = l.scrollHeight; });
+  if (name==='setup') schedule.tick();
   if (name === 'teach') { busyLabel(); requestAnimationFrame(fitLesson); }
   return loadTab();
 }
@@ -749,6 +761,7 @@ function drawPerson(c) {
     if (m.role !== 'user') box.append(el('span', 'who', m.owner ? m.author || 'Владелец' : 'Бот'));
     (m.files || []).forEach((f, n) => box.append(fileView(f, `/api/file?m=${m.id}&n=${n}`)));
     box.append(m.files?.some((f) => !['voice', 'photo'].includes(f.kind)) ? m.content.split('\n').filter((line) => !line.startsWith('📎')).join('\n') : plain(m.content), el('span', 'at', clock(m.at)));
+    if (m.role==='assistant' && !m.owner) showUsage(box,m);
     if (m.cancelled && m.failed) box.append(el('span','undelivered','Отправка отменена'));
     else if (m.failed && Date.now() - m.at > (biz ? 0 : 15000)) box.append(el('span', 'undelivered', c.blocked ? 'Не доставлено: чат закрыт' : biz ? 'Доставка не подтверждена. Проверьте '+(biz.channel==='whatsapp'?'WhatsApp':'Telegram') : m.owner || m.reminder_id ? 'Не доставлено' : 'Не доставлено, бот попробует ещё раз'));
     log.append(box);
@@ -959,7 +972,7 @@ function drawStudio(s) {
   $('interview').textContent = ready ? 'Расспроси меня' : confirmModel ? 'Выбрать модель' : 'Подключить';
   const feed = s.feed, archived = conversations.active()?.archived;
   const pending=pendingLessons.get(s.chatId);
-  const sending=pending && !feed.some(item=>item.inference?.turn===pending.id);
+  const sending=pending && !pending.repeat && !feed.some(item=>item.inference?.turn===pending.id);
   const visible = sending ? [...feed, pending] : feed;
   renderFeed(s, visible, () => {
     if (archived) return el('p','dim empty','В этом чате нет сообщений.');
@@ -982,6 +995,8 @@ function drawStudio(s) {
     hero.append(actions);
     return hero;
   }, [ready, firstKey, confirmModel, m.id, archived].join('/'));
+  const retry=$('feed').querySelector('.retryLesson');
+  if (retry) retry.disabled=archived || responding.has(s.chatId);
   block('outline', [s.rules, s.own, s.mode, s.shop], () => {
     const head = el('div', 'outlineHead'), list = el('div', 'chapters');
     const filled = s.own.filter(k => s.rules.some(r => r.kind === k)).length;
@@ -1120,11 +1135,10 @@ function drawOwner(s) {
     return [a, el('span', 'dim', ' — откройте и нажмите «Старт». Ссылка одноразовая, никому её не отправляйте.')];
   });
   if (JSON.stringify(s.settings) !== shown.settings) {
-    const zone = $('settings').elements.zone;
-    if (!zone.options.length) for (const z of new Set([s.settings.zone, ...Intl.supportedValuesOf('timeZone')])) zone.add(new Option(z.replaceAll('_', ' '), z));
-    if (![...zone.options].some((o) => o.value === s.settings.zone)) zone.add(new Option(s.settings.zone, s.settings.zone));
+    schedule.draw(s.settings);
     shown.settings = JSON.stringify(s.settings);
-    for (const [k, v] of Object.entries(s.settings)) { const f = $('settings').elements[k]; if (!f) continue; if (f.type === 'checkbox') f.checked = v; else f.value = v; }
+    $('settings').elements.photos.checked=s.settings.photos;
+    $('settings').elements.currency.value=s.settings.currency;
   }
   $('settings').elements.currency.placeholder = s.currency;
 
@@ -1192,6 +1206,7 @@ function drawTest(s) {
     const box = el('div', `msg${m.role === 'user' ? ' mine' : ''}`, plain(m.content));
     if (m.role === 'assistant' && !m.owner) {
       if (m.inference?.model) box.prepend(el('div','modelCaption',signature(s,m.inference)));
+      showUsage(box,m);
       const row = el('div', 'row');
       row.append(button('Исправить', () => setMode({ action: 'fix', id: m.id, title: 'Объясните, как надо было ответить' })));
       box.append(row);
@@ -1227,8 +1242,14 @@ function feedItem(m) {
     link.append(photo);
     box.prepend(link);
   }
+  if (m.retryable) {
+    const retry=button('Повторить ответ',()=>retryLesson(m),'small retryLesson');
+    retry.title='Отправить сохранённое сообщение выбранной модели ещё раз';
+    box.append(retry);
+  }
   if (m.author==='bot' && m.inference) {
     box.prepend(el('div','modelCaption',signature(S,m.inference) || 'CRM · служебное сообщение'));
+    showUsage(box,m);
   }
   if (m.at) box.append(el('span', 'at', today(m.at) ? clock(m.at) : time(m.at)));
   if (m.author === 'bot' && m.text && navigator.clipboard?.writeText) {
@@ -1413,10 +1434,12 @@ function drawFollow() {
     else add.append(el('b', '', 'Всё'), el('p', '', 'Дальше бот не беспокоит'));
     stops.append(add);
     const foot = el('div', 'foot'), row = el('div', 'row');
+    const allHours=dayFrom===0 && dayTo===24;
+    const scheduleText=allHours?'круглосуточно':'с '+dayFrom+':00 до '+dayTo+':00';
     if (hiring()) {
-      foot.append(el('p','how',`Напоминания с ${dayFrom}:00 до ${dayTo}:00 (${S.settings.zone}). Утром пропущенные шаги объединяются. В WhatsApp и рабочем Telegram через 24 часа окно ответа закрывается.`));
+      foot.append(el('p','how',`Напоминания ${scheduleText} (${zoneName(S.settings.zone)}).${allHours?'':' Пропущенные шаги объединяются в начале периода.'} В WhatsApp и рабочем Telegram через 24 часа после последнего входящего окно ответа закрывается.`));
       if (steps.some(x=>x.hours>=24)) foot.append(el('p','late','Шаги от 24 часов недоступны для рабочего аккаунта. Они сработают только в обычном боте.'));
-    } else foot.append(el('p', 'how', t`Перед каждым сообщением бот перечитывает разговор и сам решает, писать ли. Промолчит, если человек отказался, просил не писать или уже оставил заявку. Назвали срок — подождёт его. Пишет с ${dayFrom} до ${dayTo} часов.`));
+    } else foot.append(el('p', 'how', t`Перед каждым сообщением бот перечитывает разговор и сам решает, писать ли. Промолчит, если человек отказался, просил не писать или уже оставил заявку. Назвали срок — подождёт его. Напоминает ${scheduleText}.`));
     if (draft) { row.append(button('Сохранить план', async () => { if (await post('plan', { on: true, steps: draft })) { draft = null; drawFollow(); loadTab(); } }, 'primary'), button('Отмена', () => change(null), '')); foot.append(row); }
     return hiring() ? [el('h2','','Сообщения кандидату'),stops,foot] : [stops, foot];
   });
@@ -1637,6 +1660,27 @@ $('restoreLesson').onclick = () => {
   recoverDraft(draft);
   drawComposer();
 };
+async function retryLesson(message) {
+  const {chatId}=S;
+  if (opening || lesson.readOnly || responding.has(chatId) || S.feed.at(-1)?.id!==message.id) return;
+  if (!keyPresent(S)) return setupStep(keyPanel(selected(S)));
+  const request=modelPanel.pick();
+  const pending={id:message.inference.turn,request,at:Date.now(),repeat:true};
+  responding.add(chatId);
+  pendingLessons.set(chatId,pending);
+  drawStudio(S);
+  try {
+    await post('teach',{retry:message.id,turn:pending.id,...request});
+  } finally {
+    if (pendingLessons.get(chatId)===pending) {
+      responding.delete(chatId);
+      pendingLessons.delete(chatId);
+      if (S?.chatId===chatId) drawStudio(S);
+      else if (S) refresh();
+    }
+  }
+}
+
 async function sendLesson(prompt) {
   const text = prompt || lesson.value.trim();
   if ((!text && !material?.image) || opening || lesson.readOnly || responding.has(S.chatId) || $('mediaStatus').dataset.busy === 'true') return;
@@ -1758,6 +1802,7 @@ function clearWorkspace() {
 let lost = false;
 let pollCache = null, polling = false, again = false;
 async function refresh() {
+  if (tab==='setup') schedule.tick();
   if (opening || invite || document.hidden && S) return;
   if (polling) { again = true; return; }
   polling = true;

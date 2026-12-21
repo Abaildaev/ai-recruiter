@@ -124,7 +124,7 @@ test('C06 · Заполненная анкета сохраняется, отр�
   const profile = brain.asks().map((r, i) => ({ id: r.id, answer: answers[i] }));
   assert.equal(profile.length, answers.length);
   const items = profile.map((p, i) => ({ id: p.id, fits: i === 2 ? 'no' : 'yes' }));
-  respond = (q) => q.thinking.type === 'enabled' ? { items } : { reply: 'Спасибо.', name: 'Демо', profile };
+  respond = (q) => q.messages.some(m=>typeof m.content==='string' && m.content.includes('Проверь, подходят ли ответы кандидата')) ? { items } : { reply: 'Спасибо.', name: 'Демо', profile };
   await core.clientMessage('105', 'Демо, ' + answers.join(', ') + ', ' + fixture);
   const lead = await leads.last('105', true);
   assert.deepEqual([lead.answers.length, lead.contact, lead.verdict, lead.status], [6, fixture, 'no', 'form']);
@@ -179,7 +179,7 @@ test('D01 · Номер прав не остаётся в истории и те
 });
 
 test('D02 · Подпись к фотографии проходит маскирование до распознавания', async () => {
-  respond = (q) => q.max_tokens === 1500 ? { description: 'Лист бумаги' } : { reply: 'Спасибо.' };
+  respond = (q) => q.messages.some(m=>Array.isArray(m.content)) ? { description: 'Лист бумаги' } : { reply: 'Спасибо.' };
   await core.clientMessage('111', [{ kind: 'photo', id: 'photo', mime: 'image/jpeg',
     caption: 'Мой телефон ' + fixture, load: async () => Buffer.from('fixture') }]);
   assert.ok(modelCalls.length > 0);
@@ -293,6 +293,68 @@ test('D11 · При исправлении суммы того же заказа
   total = 52;
   await core.clientMessage('142', 'Нужна доставка вместо самовывоза');
   assert.equal((await leads.last('142', false)).amount, 52);
+  assert.equal(modelCalls.length,2,'Два сообщения с корректными суммами требуют ровно два запроса');
+});
+
+test('Два клиента используют одни инструкции, история и расход у каждого свои', async () => {
+  await db.setMode('sales');
+  const rule=await rules.add('product','Полка из дуба.');
+  respond=async request=>{
+    const user=request.messages.filter(x=>x.role==='user').at(-1).content;
+    const cached=user.includes('Дуб')?401:12;
+    await new Promise(resolve=>setTimeout(resolve,cached===401?25:1));
+    return Response.json({usage:{prompt_tokens:512,prompt_cache_hit_tokens:cached,completion_tokens:11},
+      choices:[{message:{content:JSON.stringify({reply:cached===401?'Что нужно для веранды?':'Что нужно для гостиной?'})}}]});
+  };
+  await Promise.all([core.clientMessage('851','Дуб для веранды'),core.clientMessage('852','Сосна для гостиной')]);
+  const find=word=>modelCalls.find(r=>r.messages.some(m=>m.content===word)).messages;
+  const a=find('Дуб для веранды'), b=find('Сосна для гостиной');
+  assert.deepEqual(a[0],b[0]);
+  assert.ok(a[0].content.length>1000);
+  assert.doesNotMatch(a[0].content,/Сейчас |гостиной|веранды/);
+  assert.ok(!JSON.stringify(a).includes('Сосна') && !JSON.stringify(b).includes('Дуб'));
+  for (const [id,value] of [['851',401],['852',12]]) {
+    const message=(await core.card(id)).messages.at(-1);
+    assert.match(message.content,id==='851'?/веранды/:/гостиной/);
+    assert.equal(message.inference.usage.cached,value);
+    assert.equal(message.inference.usage.calls,1);
+    assert.ok(!Object.hasOwn(message.inference.usage,'cost'));
+  }
+  await clients.update('851',{note:'Служебная пометка'});
+  await core.clientMessage('851','Как забрать?');
+  const next=modelCalls.at(-1).messages;
+  assert.deepEqual(next.slice(0,2),a.slice(0,2));
+  assert.equal(next[2].role,'assistant');
+  assert.equal(next[3].role,'user');
+  assert.match(next.at(-2).content,/Служебная пометка/);
+  assert.ok(!JSON.stringify(next).includes('Сосна'));
+  await rules.remove(rule.id);
+  await rules.add('product','Светильник для улицы.');
+  await core.clientMessage('852','А что сейчас есть?');
+  const changed=modelCalls.at(-1).messages[0].content;
+  assert.equal(changed.slice(0,1000),a[0].content.slice(0,1000));
+  assert.ok(changed.includes('Светильник') && !changed.includes('Полка из дуба'));
+});
+
+test('Данные двух ответов модели складываются, клиент не получает служебных полей',async()=>{
+  await db.setMode('sales');
+  let n=0;
+  respond=()=>Response.json({usage:{cost:0.01,prompt_tokens:500,prompt_cache_hit_tokens:100,completion_tokens:10},
+    choices:[{message:{content:JSON.stringify({reply:++n===1?'Стоит $10500.':'Уточню у менеджера.'})}}]});
+  await core.clientMessage('853','Сколько стоит?');
+  const sent=(await core.card('853')).messages.at(-1);
+  assert.equal(modelCalls.length,2);
+  assert.deepEqual(sent.inference.usage,{calls:2,cached:200,prompt:1000,measured:2,cost:0.02,priced:2});
+  assert.ok(deliveries.every(m=>!/(?:Кэш|inference|cache|0\.02)/i.test(m.text)));
+});
+
+test('Ошибку лимита прошлой версии можно повторить только в конце того же диалога',()=>{
+  const inference={turn:'lesson-123'};
+  const question={author:'owner',inference};
+  const error={author:'bot',inference,text:'⚠️ Модель исчерпала лимит ответа. Попробуйте более короткий запрос или снизьте уровень рассуждений.'};
+  assert.equal(core.retrySource([question,error]),question);
+  assert.equal(core.retrySource([question,error,{...error,text:'Готово'}]),undefined);
+  assert.equal(core.retrySource([question,{...error,inference:{turn:'another'}}]),undefined);
 });
 
 test('D12 · При решении отложить с ошибочной датой бот не пишет немедленно', async () => {

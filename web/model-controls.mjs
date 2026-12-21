@@ -11,6 +11,27 @@ export function signature(s,info) {
   return m.label+' · '+reasoning;
 }
 
+const number=new Intl.NumberFormat('ru-RU');
+const price=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:10});
+export function usageSummary(u) {
+  if (!u?.calls) return;
+  const row=[], details=[];
+  const coverage=n=>n===u.calls ? '' : ' ('+n+' из '+u.calls+' запросов)';
+  if (u.measured && u.prompt>0 && u.cached>=0 && u.cached<=u.prompt) {
+    const ratio=100*u.cached/u.prompt;
+    const percent=ratio>99.95 && ratio<100?'>99,9':ratio>0 && ratio<0.05?'<0,1':number.format(+ratio.toFixed(1));
+    row.push('Кэш '+percent+'%'+coverage(u.measured));
+    details.push('Из кэша прочитано '+number.format(u.cached)+' из '+number.format(u.prompt)+' входных токенов.');
+  }
+  if (u.priced && Number.isFinite(u.cost) && u.cost>=0) {
+    row.push((u.cost>0 && u.cost<1e-10?'<$0,0000000001':'$'+price.format(u.cost))+coverage(u.priced));
+    details.push('Сумма по данным API за вход и ответ, включая рассуждения.');
+  }
+  if (!row.length) return;
+  if (u.calls>1) details.unshift('Всего ответов API при обработке — '+number.format(u.calls)+'.');
+  return {label:row.join(' · '),detail:details.join(' ')};
+}
+
 function fill(model,effort,s,pick) {
   const m=modelById(s,pick.model) || modelById(s,s.model);
   if (!model.options.length) {
@@ -62,6 +83,13 @@ export function modelControls(state,redraw) {
       workHint(s,revision!==saved?initial:{model:work.value,effort:level.value});
       saved=revision;
       $('openStatus').textContent=s.openVerified?'Ключ проверен':'Ключ сохранён. Проверка при первом сообщении.';
+      for (const provider of ['openuncensored','deepseek']) {
+        const value=usageSummary(s.llmUsage?.[provider]);
+        const usage=$(provider+'Usage');
+        usage.hidden=!value;
+        usage.textContent=value?'В этой CRM · '+value.label:'';
+        usage.title=value?.detail || '';
+      }
       let choice;
       try { choice=JSON.parse(sessionStorage.getItem(context(s))); } catch {}
       const newChat=!s.hasOpen && !s.hasDeepseek && !s.feed.length;

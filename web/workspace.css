@@ -128,7 +128,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 #app #studio .msg:not(.mine):not(.proposed) {background:none; color:var(--text); padding:5px 0 8px; align-self:flex-start; width:100%; border-radius:0; }
 #app #studio .msg.proposed { border:1px solid var(--line); background:var(--soft); border-radius:14px; }
 #app #studio .msg.mine { background:light-dark(#f0f0f2,#333338); color:var(--text); max-width:85%; padding:11px 16px; border-radius:18px 18px 5px 18px; }
+#app #studio .msg .retryLesson { display:block; margin:10px 0 4px; color:var(--mark); background:var(--bg); }
 #app #studio .msg .at { color:var(--dim); font-size:11px; opacity:1; font-weight:400; }
+#app .modelUsage, #app .usageTotal { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; line-height:1.45; }
+#app .modelUsage { margin-top:7px; clear:both; white-space:normal; }
+#app .modelUsage summary { display:list-item; cursor:pointer; width:fit-content; max-width:100%; padding:2px 0; }
+#app .modelUsage summary:hover, #app .modelUsage summary:focus-visible {color:var(--text);}
+#app .modelUsage div {padding:3px 0 6px; max-width:54ch;}
 #app #studio .modelCaption { font-size:12px; color:var(--dim); font-weight:520; margin-bottom:6px; }
 #app #studio .modelCaption::before { content:'✦'; display:inline-block; margin-right:7px; font-size:17px; vertical-align:-1px; line-height:1.2; color:var(--mark); }
 #app .copyAnswer { display:block; color:var(--dim); font-size:12px; padding:3px 0; margin-top:4px; font-weight:450; }
@@ -296,3 +302,27 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media(max-width:380px) {
   #app .studioTop .switcher button { padding-inline:8px; }
 }
+
+/* Выбор пояса остаётся системным, закрытый список показывает часы и город раздельно. */
+#settings { width:100%; max-width:620px; min-width:0; grid-template-columns:minmax(0,1fr); }
+#settings .zoneLabel,#settings #currencyField { font-size:14px; }
+#settings .zoneLabel { margin-bottom:-9px; }
+#settings #currencyField { display:grid; gap:5px; width:min(100%,280px); }
+#settings #hourRange { grid-template-columns:repeat(2,minmax(0,1fr)); max-width:340px; }
+#settings #hourRange input { min-width:0; font-variant-numeric:tabular-nums; }
+#settings .check { min-width:0; }
+#settings .zonePicker {
+  display:flex; align-items:center; flex-wrap:wrap; gap:3px 14px; position:relative;
+  padding:10px 38px 10px 12px; width:100%; border:1px solid var(--line); border-radius:9px;
+  background:var(--bg); color:var(--text); line-height:1.4; min-height:44px;
+}
+.zonePicker::after {
+  content:''; position:absolute; width:7px; height:7px; border:solid var(--dim); border-width:0 1.5px 1.5px 0;
+  right:16px; top:calc(50% - 6px); transform:rotate(45deg); pointer-events:none;
+}
+#settings .zonePicker:hover { border-color:var(--dim); }
+#settings .zonePicker:focus-within { outline:2px solid var(--focus); outline-offset:1px; }
+#settings .zonePicker select { opacity:0; cursor:pointer; position:absolute; inset:0; width:100%; height:100%; }
+#settings .zonePlace { flex:1 0 auto; font-size:15px; max-width:100%; overflow-wrap:anywhere; }
+#settings .zoneClock { color:var(--dim); font-size:14px; font-variant-numeric:tabular-nums; }
+#settings [type=checkbox]:focus-visible { outline-offset:3px; }

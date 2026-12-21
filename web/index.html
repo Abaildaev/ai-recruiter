@@ -162,6 +162,7 @@
           <button data-jump="stepWhatsApp">WhatsApp</button>
           <button data-jump="autoControl">Автоответы</button>
           <button data-jump="stepHermes">Hermes</button>
+          <button data-jump="stepSchedule">Время</button>
           <button data-jump="stepAccess">Доступ</button>
         </nav>
       </div>
@@ -169,10 +170,11 @@
       <h2 class="large">Подключения</h2>
       <section class="card steps">
         <div class="step" id="stepOpen">
-          <div><h3>OpenUncensored</h3><p class="dim">Один ключ для DeepSeek, Kimi, Muse Glimmer и GLM.</p></div>
+          <div><h3>OpenUncensored</h3><p class="dim">Один ключ для DeepSeek, Kimi, Muse Glimmer и GLM. CRM запрашивает самый выгодный маршрут для выбранной модели.</p></div>
           <div>
             <form class="off" data-action="openKey"><input name="key" type="password" placeholder="ou-…" autocomplete="off" aria-label="Ключ OpenUncensored" required><button class="primary">Сохранить ключ</button></form>
             <p class="dim off">Получите ключ на <a href="https://openuncensored.com/" target="_blank" rel="noopener">openuncensored.com</a>. CRM проверит его при первом сообщении.</p>
+            <p class="dim usageTotal" id="openuncensoredUsage" hidden></p>
             <p class="on row"><span id="openStatus"></span><button class="small push" data-do="forgetOpenKey">Забыть ключ</button></p>
           </div>
         </div>
@@ -181,6 +183,7 @@
           <div>
             <form class="off" data-action="key"><input name="key" type="password" placeholder="sk-…" autocomplete="off" aria-label="Ключ DeepSeek"><button class="primary">Подключить</button></form>
             <p class="dim off">Ключ создаётся на <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com/api_keys</a>.</p>
+            <p class="dim usageTotal" id="deepseekUsage" hidden></p>
             <p class="on row"><span class="ok" id="spent"></span><button class="small push" data-do="forgetKey">Забыть ключ</button></p>
           </div>
         </div>
@@ -334,16 +337,24 @@
           <div><h3>Чем занимается бот</h3><p class="dim">В каждом режиме свои чаты, знания, этапы и статистика. Подключения общие. Переключение меняет режим работающего бота.</p></div>
           <div><div class="pick" id="modes" role="group" aria-label="Режим"></div></div>
         </div>
-        <div class="step">
-          <div><h3>Фото и время</h3><p class="dim">Голосовые до двух минут принимает оригинальный DeepSeek. Фото доступны в обеих моделях DeepSeek. Первым он пишет только днём.</p></div>
+        <div class="step" id="stepSchedule">
+          <div><h3>Фото и время</h3>
+            <p class="dim">При включённых автоответах бот отвечает на входящие в любое время. Расписание ограничивает напоминания тем, кто перестал отвечать.</p>
+            <p class="dim">Обе модели DeepSeek принимают фото. Голосовые до двух минут доступны через прямой DeepSeek.</p>
+          </div>
           <form data-action="settings" id="settings">
             <label class="check"><input type="checkbox" class="switch" name="photos"> Бот смотрит присланные фото</label>
-            <div class="fields">
-              <label>Писать первым с, час<input type="number" name="dayFrom" min="0" max="23"></label>
-              <label>И до, час<input type="number" name="dayTo" min="1" max="24"></label>
-              <label>Часовой пояс<select name="zone"></select></label>
-              <label id="currencyField">Валюта<input name="currency" maxlength="8" placeholder="сама"></label>
+            <label class="zoneLabel" for="zone">Часовой пояс</label>
+            <div class="zonePicker">
+              <span class="zonePlace" aria-hidden="true"></span><span class="zoneClock" aria-hidden="true"></span>
+              <select id="zone" name="zone" required></select>
             </div>
+            <label class="check"><input type="checkbox" class="switch" id="allHours" aria-controls="hourRange"> Напоминать круглосуточно</label>
+            <div class="fields" id="hourRange">
+              <label>Напоминать с<input type="number" name="dayFrom" min="0" max="23" required></label>
+              <label>До<input type="number" name="dayTo" min="1" max="24" required></label>
+            </div>
+            <label id="currencyField">Валюта<input name="currency" maxlength="8" placeholder="сама"></label>
             <button>Сохранить</button>
           </form>
         </div>

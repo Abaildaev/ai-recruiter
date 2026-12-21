@@ -35,6 +35,7 @@ for (const [file, source] of Object.entries({
   'service.mjs': 'service.mjs',
   'whatsapp.mjs': 'whatsapp.mjs',
   'model-controls.mjs': 'model-controls.mjs',
+  'schedule.mjs': 'schedule.mjs',
   'materials.mjs': 'materials.mjs',
   'conversations.mjs': 'conversations.mjs',
   'fflate.mjs': '../node_modules/fflate/esm/browser.js',
@@ -94,7 +95,9 @@ async function view(me, requestedChat, knownHistory) {
   const same = chatRevision && chatRevision === knownHistory;
   if (!same && !feeds.has(chatId)) {
     if (feeds.size >= 4) feeds.delete(feeds.keys().next().value);
-    feeds.set(chatId, cleanFeed(await store.feed.recent(80,true,null,chatId)));
+    const rows=cleanFeed(await store.feed.recent(80,true,null,chatId));
+    if (core.retrySource(rows)) rows.at(-1).retryable=true;
+    feeds.set(chatId,rows);
   }
   const feed = same ? undefined : feeds.get(chatId);
   const showWhatsApp=me.role==='owner' && state.mode==='hiring';
@@ -106,6 +109,7 @@ async function view(me, requestedChat, knownHistory) {
       ...(showWhatsApp?{wa:advertLink(s.code,'','ru',true),waUk:advertLink(s.code,'','uk',true)}:{}) })),
     rules: rules.all(), own: Object.keys(store.M().kinds), test, feed: me.role === 'tool' ? feed.filter((m) => !m.client && !m.personal) : feed,
     users: staff, roles: auth.ROLES, spent: state.spent || 0, hasKey:hasKey(defaultModel()), site: siteUrl(),
+    llmUsage:me.role==='owner' ? state.llmUsage : undefined,
     models,efforts,providers,model:defaultModel().id,effort:defaultModel().effort,
     hasDeepseek:!!secrets.deepseek,hasOpen:!!secrets.openuncensored,openVerified:openCheck.available,
     settings: { remind: state.remind, nudges: state.nudges, dayFrom: state.dayFrom, dayTo: state.dayTo, zone: state.zone, currency: state.currency, photos: state.photos },
@@ -171,8 +175,13 @@ const setup = {
     return result;
   },
 
-  async teach({ text = '', material, image }, me) {
+  async teach({ text = '', material, image, retry }, me) {
     if (!hasKey()) throw new ModelError('nokey');
+    if (retry!==undefined) {
+      if (me.role!=='owner' || text!=='' || material!==undefined || image!==undefined || !Number.isSafeInteger(retry) || retry<1)
+        throw new UserError('Повтор доступен владельцу из последней ошибки чата.');
+      return core.retryLesson(retry);
+    }
     if (String(text).length > 20000) throw new UserError('Отправьте текст частями до 20 000 символов.');
     if (image !== undefined) {
       if (me.role !== 'owner') throw new UserError('Фото в обучении доступны только владельцу.');
@@ -510,6 +519,10 @@ async function route(req, res) {
   const result = ['teach','decide','fix','history'].includes(name)
     ? await store.trainingChats.run(me.id,chat,act,{ writable: name !== 'history' })
     : await act();
+  // Расходы и выбор модели в карточке доступны только владельцу.
+  if (me.role!=='owner' && Array.isArray(result?.messages)) {
+    result.messages=result.messages.map(({inference,...item})=>item);
+  }
   if (cli && ['desk','knowledge','review'].includes(name)) return sendJson(res,200,{mode:state.mode,result});
   if (body.partial === true && ['history','chatSearch'].includes(name)) return sendJson(res, 200, { result });
   if (result === 'found' && !cli) return sendJson(res, 401, { error: 'Войдите под учётной записью из подключённой базы.' });
